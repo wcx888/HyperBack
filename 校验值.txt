@@ -1,0 +1,10 @@
+HyperBack 4.0.5 校验值
+
+文件：HyperBack-4.0.5.apk
+大小：19894216 字节
+包名：dev.hyperback.gestures
+版本：4.0.5（versionCode 35）
+APK SHA-256：4d6cac5a6ba753c6392541cfd77b86b003d28d5261ce4d9d379deb7c330294e0
+签名证书 SHA-256：da9d9868b1cb2391fadbbbc3d6b114bfaecdc4f28b314d78d85e397a12d597a9
+
+签名与 4.0.4 一致，同签名旧版可直接覆盖安装。
