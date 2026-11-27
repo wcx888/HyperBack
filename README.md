@@ -2,7 +2,7 @@
 
 面向小米澎湃 OS 的 LSPosed 模块，提供 mBack 手势、角落小屏、小白条沉浸、充电动画和控制中心磁贴。
 
-适配目标为小米 17 Pro Max 的澎湃 OS 4。当前版本 4.0.5（versionCode 35）。
+开发和测试环境为小米 17 Pro Max（澎湃 OS 4）。当前版本 4.0.5（versionCode 35）。
 
 ## 功能
 
