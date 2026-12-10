@@ -1,10 +1,10 @@
-HyperBack 4.0.57 校验值
+HyperBack 4.0.64 校验值
 
-文件：HyperBack-4.0.57.apk
-大小：21169376 字节
+文件：HyperBack-4.0.64.apk
+大小：21192423 字节
 包名：dev.hyperback.gestures
-版本：4.0.57（versionCode 87）
-APK SHA-256：316932c7c3bb67a104f5d4e100d8b67014100ef61ca8b26d91f2767f5a11ef3b
+版本：4.0.64（versionCode 94）
+APK SHA-256：366ac465d9fb0f7f562ebb50d1a860fdb2808a21f3ccf256ca0e9011a4f8e013
 签名证书 SHA-256：da9d9868b1cb2391fadbbbc3d6b114bfaecdc4f28b314d78d85e397a12d597a9
 
-签名与 4.0.52、4.0.21、4.0.5 一致，同签名旧版可直接覆盖安装。apksigner 实测：v1=false / v2=false / v3=true。
+签名与历史版本一致，同签名旧版可直接覆盖安装。apksigner 实测：v1=false / v2=false / v3=true。
