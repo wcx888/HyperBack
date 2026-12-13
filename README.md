@@ -60,4 +60,18 @@
 
 ## 说明
 
-本仓库只提供成品 APK 与使用说明，不包含源码。按钮、开关、滑杆与底栏使用 Kyant0/AndroidLiquidGlass 的 Backdrop Catalog 组件和 Android 折射渲染源码；模块管理布局参考 HyperCeiler。
+本仓库提供成品 APK 与使用说明，不包含源码。按钮、开关、滑杆与底栏使用 Kyant0/AndroidLiquidGlass 的 Backdrop Catalog 组件和 Android 折射渲染源码；模块管理布局参考 HyperCeiler。
+
+## 许可证与第三方组件
+
+本项目以 **GPL-3.0** 发布，全文见 [LICENSE](LICENSE)。自行编译或再分发时请遵守同一许可证。
+
+使用的第三方组件、版权归属与上游地址见 [NOTICE.txt](NOTICE.txt)，各上游许可证原文在 `third-party/` 下：
+
+| 组件 | 许可证 | 上游 |
+| --- | --- | --- |
+| Backdrop / Backdrop Catalog（Kyant） | Apache-2.0 | [Kyant0/AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass/tree/kmp) |
+| 液态波形渲染（WOMMO） | GPL-3.0 | [YifePlayte/WOMMO](https://github.com/YifePlayte/WOMMO) |
+| 背屏玻璃充电动画（ReMRSS） | GPL-3.0 | [lhly/ReMRSS](https://github.com/lhly/ReMRSS) |
+| 扇形菜单与蜂巢布局（MMGG） | GPL-3.0-only | [chenran0408/MMGG](https://github.com/chenran0408/MMGG/tree/v2.0.3) |
+| 双排信号矢量图标 | AGPL-3.0 | [ReChronoRain/HyperCeiler](https://github.com/ReChronoRain/HyperCeiler) |

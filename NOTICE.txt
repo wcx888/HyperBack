@@ -1,0 +1,13 @@
+Wave rendering adapted from YifePlayte/WOMMO, GPL-3.0. https://github.com/YifePlayte/WOMMO
+Upstream attribution: Mi 10 MIUI V13.0.8.0.SJBCNXM SystemUI. Package names modified. Xposed integration rewritten.
+
+Backdrop and Backdrop Catalog components by Kyant (Apache-2.0). Source: https://github.com/Kyant0/AndroidLiquidGlass/tree/kmp. The original Android rendering code and Catalog button, toggle, tab and gesture implementations are used by HyperBack. See third-party/backdrop/LICENSE.
+
+Rear charging glass renderer adapted from ReMRSS (GPL-3.0), copyright 2026 lhly and upstream contributors. https://github.com/lhly/ReMRSS
+
+Thumb fan geometry adapted from MMGG v2.0.3 (chenran0408, FanFreeform contributors, GPL-3.0-only). https://github.com/chenran0408/MMGG/tree/v2.0.3
+HoneycombSlotLayout and HoneycombGestureState imported from MMGG v2.0.3 (GPL-3.0-only), with package declarations adjusted.
+Native freeform ActivityOptions path adapted from MMGG v2.0.3 HyperOsFreeformBridge.
+The dual-row signal vectors are from HyperCeiler (Copyright 2023–2026 HyperCeiler Contributions, AGPL-3.0). https://github.com/ReChronoRain/HyperCeiler/tree/main/library/libhook/src/main/res/drawable
+The upstream vectors are unmodified. The dual-row placement and signal level mapping from DualRowSignalHookV are adapted for HyperBack's reversible SystemUI integration. See third-party/hyperceiler/LICENSE.
+MMGG v2.0.3 gesture settings and runtime are included from commit bdb2fce72b310b6c49edf9ae2a6fa17c57234efe under GPL-3.0-only. Embedded entry, package configuration and hook bridge are adapted for HyperBack.
