@@ -1,0 +1,1910 @@
+package com.leaf.hyperdragshare.gestures.xposed;
+
+import com.leaf.hyperdragshare.codex.HookFeatureFlags;
+
+import android.app.ActivityManager;
+import android.app.ActivityOptions;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.graphics.Insets;
+import android.graphics.Rect;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.SystemClock;
+import android.provider.Settings;
+import android.view.Surface;
+import android.view.WindowInsets;
+import android.view.WindowManager;
+import android.view.WindowMetrics;
+import android.view.SurfaceControl;
+
+import com.leaf.hyperdragshare.gestures.config.ConfigContract;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Executor;
+
+import com.leaf.hyperdragshare.compat.xposed.XposedHelpers;
+
+final class HyperOsFreeformBridge {
+    static final class ImeState {
+        final boolean known;
+        final boolean visible;
+        final int height;
+        final int bottomInset;
+
+        ImeState(boolean known, boolean visible, int height, int bottomInset) {
+            this.known = known;
+            this.visible = visible;
+            this.height = Math.max(0, height);
+            this.bottomInset = Math.max(0, bottomInset);
+        }
+    }
+
+    private static final long MATCH_WINDOW_MS = 6000;
+    private static final long LAUNCH_INPUT_PROTECTION_MS = 1000;
+    private static final ThreadLocal<Integer> FORCE_RIGHT_MINI_TASK = new ThreadLocal<>();
+
+    private final Context context;
+    private final ClassLoader classLoader;
+    private final Handler mainHandler;
+    private final FullscreenLaunchAfterClose fullscreenLaunchAfterClose;
+    private final Object taskLock = new Object();
+    private final FreeformTaskRegistry tasks = new FreeformTaskRegistry();
+    private final FreeformStormGuard stormGuard = FreeformStormGuard.processWide;
+    private final LinkedHashSet<Integer> visibleFreeformTaskIds = new LinkedHashSet<>();
+    private final LinkedHashSet<Integer> normalFreeformTaskIds = new LinkedHashSet<>();
+    private final LinkedHashSet<Integer> edgePinnedTaskIds = new LinkedHashSet<>();
+    private final Map<Integer, Rect> nativeLaunchBoundsByTaskId = new HashMap<>();
+
+    private volatile Object controller;
+    private volatile int trackedTaskId = -1;
+    private volatile int externalTrackedTaskId = -1;
+    private int touchedInteractionTaskId = -1;
+    private volatile String pendingPackage;
+    private volatile int pendingUserId;
+    private volatile long pendingSince;
+    private volatile long pendingLaunchGeneration;
+    private volatile long pendingEvidenceGeneration;
+    private volatile Rect pendingLaunchVisualBounds;
+    private volatile Rect pendingNativeLaunchBounds;
+    private volatile long launchInputProtectionUntil;
+    private volatile int launchInputProtectionTaskId = -1;
+    private volatile boolean pendingLaunchDismissRequested;
+    private volatile int pendingLaunchDeferredAction = ConfigContract.ACTION_NONE;
+    private volatile Intent pendingLaunchIntent;
+    private volatile Bundle pendingLaunchOptions;
+    private volatile boolean pendingResizeRetry;
+    private volatile boolean pendingShortcutLaunch;
+    private volatile String recentLandscapeLaunchPackage;
+    private volatile int recentLandscapeLaunchUserId;
+    private volatile long recentLandscapeLaunchUntil;
+    private volatile Rect recentLandscapeLaunchBounds;
+    private volatile GestureConfig latestConfig = GestureConfig.defaults();
+    private final QueuedLaunchQueue queuedLaunchQueue = new QueuedLaunchQueue();
+    private final FreeformLaunchEvidencePolicy launchEvidencePolicy =
+            new FreeformLaunchEvidencePolicy();
+    private volatile long queuedEvidenceGeneration;
+
+    HyperOsFreeformBridge(Context context, ClassLoader classLoader, Handler mainHandler) {
+        this.context = context;
+        this.classLoader = classLoader;
+        this.mainHandler = mainHandler;
+        fullscreenLaunchAfterClose = new FullscreenLaunchAfterClose(mainHandler);
+    }
+
+    void setController(Object controller) {
+        if (controller != null) {
+            this.controller = controller;
+            Log.i("MiuiFreeformModeController connected");
+        }
+    }
+
+    boolean hasController() {
+        return controller != null;
+    }
+
+    void updateConfig(GestureConfig config) {
+        if (config != null) latestConfig = config;
+    }
+
+    boolean launch(RuntimeTarget target, GestureConfig config, Runnable onLaunchArmed) {
+        if (!target.isShortcut() && HookFeatureFlags.startup().freeform()
+                && queueLaunchAfterSuspendingCurrent(target, config, onLaunchArmed)) return true;
+        return launchNow(target, config, onLaunchArmed);
+    }
+
+    boolean launchExternalIntent(String packageName, Intent intent, GestureConfig config,
+                                 Runnable onLaunchArmed) {
+        if (packageName == null || packageName.isEmpty() || intent == null) return false;
+        if (queueExternalLaunchAfterSuspendingCurrent(packageName, intent, config,
+                onLaunchArmed)) return true;
+        return launchIntentNow(packageName, intent, config, onLaunchArmed, false, null);
+    }
+    private boolean queueExternalLaunchAfterSuspendingCurrent(String packageName,
+                                                              Intent intent, GestureConfig config,
+                                                              Runnable onLaunchArmed) {
+        int taskId = interactionTaskId();
+        Object info = taskInfo(taskId);
+        if (taskId < 0 || info == null || controller == null
+                || !booleanCall(info, "isNormalState", false)
+                || booleanCall(info, "isMiniState", false) || isPinned(info)
+                || packageName.equals(packageName(info))) {
+            return false;
+        }
+        long generation;
+        synchronized (taskLock) {
+            generation = queuedLaunchQueue.beginExternal(packageName, intent, config,
+                    onLaunchArmed, taskId);
+            FreeformLaunchEvidencePolicy.Transition evidence = launchEvidencePolicy.queued();
+            queuedEvidenceGeneration = evidence.generation;
+            logLaunchEvidence(evidence, "queued until suspend");
+        }
+        if (!miniTask(taskId, info)) {
+            clearQueuedExternalLaunch(generation);
+            return false;
+        }
+        mainHandler.postDelayed(() -> runQueuedExternalLaunchAfterSuspend(taskId, generation,
+                "suspend timeout"), 700L);
+        Log.i("Queued external freeform until current task is suspended current=" + taskId
+                + " target=" + packageName);
+        return true;
+    }
+
+    private void runQueuedExternalLaunchAfterSuspend(int taskId, long generation,
+                                                     String reason) {
+        QueuedLaunchQueue.Request pending = queuedLaunchQueue.current(generation, taskId);
+        if (pending == null || pending.externalPackage == null) return;
+        String packageName = pending.externalPackage;
+        Intent intent = pending.externalIntent;
+        GestureConfig config = pending.config;
+        Runnable callback = pending.armedCallback;
+        Object info = taskInfo(taskId);
+        if (info == null || !booleanCall(info, "isMiniState", false)) {
+            int retry = queuedLaunchQueue.nextRetry(generation, taskId);
+            if (retry < 0 && queuedLaunchQueue.isCurrent(generation, taskId)) {
+                clearQueuedExternalLaunch(generation);
+            }
+            if (retry < 0) {
+                Log.i("Queued external freeform abandoned after retries task=" + taskId);
+                return;
+            }
+            mainHandler.postDelayed(() -> runQueuedExternalLaunchAfterSuspend(taskId,
+                    generation, "suspend retry " + retry), 300L);
+            return;
+        }
+        QueuedLaunchQueue.Request ready = queuedLaunchQueue.consumeExternal(generation, taskId);
+        if (ready == null) return;
+        Log.i("Starting queued external freeform reason=" + reason
+                + " target=" + packageName);
+        launchIntentNow(packageName, intent, config, callback, false, null);
+    }
+
+    private void clearQueuedExternalLaunch(long generation) {
+        if (queuedLaunchQueue.clear(generation)) {
+            logLaunchEvidence(launchEvidencePolicy.unknown(queuedEvidenceGeneration),
+                    "queued launch abandoned; no task observed");
+        }
+    }
+
+    private boolean queueLaunchAfterSuspendingCurrent(RuntimeTarget target,
+                                                      GestureConfig config,
+                                                      Runnable onLaunchArmed) {
+        int taskId = interactionTaskId();
+        Object info = taskInfo(taskId);
+        if (taskId < 0 || info == null || controller == null
+                || !booleanCall(info, "isNormalState", false)
+                || booleanCall(info, "isMiniState", false) || isPinned(info)
+                || (target.packageName.equals(packageName(info))
+                && target.userId == userId(info))) {
+            return false;
+        }
+        long generation;
+        synchronized (taskLock) {
+            generation = queuedLaunchQueue.beginTarget(target, config, onLaunchArmed, taskId);
+            FreeformLaunchEvidencePolicy.Transition evidence = launchEvidencePolicy.queued();
+            queuedEvidenceGeneration = evidence.generation;
+            logLaunchEvidence(evidence, "queued until suspend");
+        }
+        if (!miniTask(taskId, info)) {
+            clearQueuedLaunch(generation);
+            return false;
+        }
+        mainHandler.postDelayed(() -> runQueuedLaunchAfterSuspend(taskId, generation,
+                "suspend timeout"), 700L);
+        Log.i("Queued second freeform until current task is suspended current=" + taskId
+                + " target=" + target.packageName);
+        return true;
+    }
+
+    private boolean launchNow(RuntimeTarget target, GestureConfig config,
+                              Runnable onLaunchArmed) {
+        String packageName = target.packageName;
+        Intent intent = target.isShortcut()
+                ? new Intent(Intent.ACTION_MAIN).setPackage(packageName)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                : new Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setComponent(target.component)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        return launchIntentNow(packageName, intent, config, onLaunchArmed,
+                target.isShortcut(), target);
+    }
+
+    private boolean launchIntentNow(String packageName, Intent intent, GestureConfig config,
+                                    Runnable onLaunchArmed, boolean shortcutLaunch,
+                                    RuntimeTarget shortcutTarget) {
+        FreeformLaunchEvidencePolicy.Transition requested = launchEvidencePolicy.requested();
+        long evidenceGeneration = requested.generation;
+        logLaunchEvidence(requested, "launch request issued");
+        try {
+            ActivityOptions options = freeformLaunchOptions(packageName, shortcutLaunch);
+            boolean centerNative = CenteredFreeformOptions.enabled(context);
+            if (centerNative) {
+                options = CenteredFreeformOptions.place(context, packageName, options, classLoader);
+            }
+
+            float scale = readFreeformScale(options);
+            Rect nativeLaunchBounds = readNativeLaunchBounds(options);
+            int requestedOrientation = requestedOrientation(intent);
+            boolean nativeLandscapeLaunch =
+                    FreeformOrientationPolicy.shouldUseNativeLandscapeLaunch(
+                            isRotationLockedToPortrait(), requestedOrientation);
+            Rect display = context.getSystemService(WindowManager.class)
+                    .getCurrentWindowMetrics().getBounds();
+            boolean customBoundsEnabled = !centerNative && HookFeatureFlags.startup().freeform() && config.customWindowBoundsEnabledFor(
+                    display.width() > display.height());
+            // Shortcut dispatch may replace its entry activity with a different task.
+            // Let HyperOS keep the surface and input bounds in sync across that handoff.
+            Rect launchBounds = customBoundsEnabled && !nativeLandscapeLaunch && !shortcutLaunch
+                    ? customLaunchBounds(config, scale, nativeLaunchBounds) : null;
+            if (launchBounds != null) options.setLaunchBounds(launchBounds);
+            int userId = shortcutTarget == null ? 0 : shortcutTarget.userId;
+            if (!shortcutLaunch && HookFeatureFlags.startup().freeform()) {
+                ActivityManager.RunningTaskInfo existing = findRunningTask(packageName, userId);
+                if (existing != null) forceTaskResizable(existing.taskId);
+            }
+            Bundle launchOptions = options.toBundle();
+            long pendingGeneration = beginPendingMatch(packageName, userId,
+                    launchBounds == null
+                            ? null : FreeformLaunchGeometryPolicy.visualBounds(launchBounds, scale),
+                    launchBounds, nativeLaunchBounds,
+                    intent, launchOptions, shortcutLaunch, evidenceGeneration);
+            notifyLaunchArmed(onLaunchArmed);
+            if (shortcutLaunch) {
+                if (!HyperOsProfile.CURRENT.directShortcutLaunch
+                        || !ShortcutHostRuntime.startShortcutDirect(context, shortcutTarget, launchOptions)) {
+                    dispatchShortcut(shortcutTarget, launchOptions);
+                }
+            } else if (userId != 0 && (!HyperOsProfile.CURRENT.directShortcutLaunch
+                    || !ShortcutHostRuntime.startActivityDirect(
+                    context, intent.getComponent(), userId, launchOptions))) {
+                Intent request = new Intent(ShortcutHostRuntime.ACTION_START_ACTIVITY)
+                        .setPackage(ShortcutHostRuntime.MIUI_HOME)
+                        .putExtra(ShortcutHostRuntime.EXTRA_COMPONENT,
+                                intent.getComponent().flattenToString())
+                        .putExtra(ShortcutHostRuntime.EXTRA_USER_ID, userId)
+                        .putExtra(ShortcutHostRuntime.EXTRA_OPTIONS, launchOptions);
+                ShortcutHostRuntime.sendSystemUiRequest(context, request);
+            } else if (userId == 0) {
+                context.startActivity(intent, launchOptions);
+            }
+            Log.i("Preparing or launching " + (shortcutLaunch
+                    ? packageName + "/" + shortcutTarget.shortcutId
+                    : (intent.getComponent() == null
+                    ? packageName : intent.getComponent().flattenToShortString())
+                    + (userId == 0 ? "" : " user=" + userId))
+                    + " in freeform without home reorder bounds=" + launchBounds
+                    + " scale=" + scale
+                    + " nativeBounds=" + nativeLaunchBounds
+                    + " nativeLandscape=" + nativeLandscapeLaunch);
+            scheduleScans(pendingGeneration);
+            return true;
+        } catch (Throwable error) {
+            logLaunchEvidence(launchEvidencePolicy.unknown(evidenceGeneration),
+                    "request exception; no task observed");
+            clearPendingMatch(evidenceGeneration);
+            Log.e("Native freeform launch failed", error);
+            return false;
+        }
+    }
+
+    private ActivityOptions freeformLaunchOptions(String packageName, boolean shortcutLaunch) {
+        if (shortcutLaunch) {
+            Class<?> utils = XposedHelpers.findClassIfExists("android.util.MiuiMultiWindowUtils", classLoader);
+            if (utils != null) {
+                try {
+                    // Same options provider used by HyperOS ShortCutActionsUtils.
+                    Object nativeOptions = XposedHelpers.callStaticMethod(utils, "getActivityOptions",
+                            context, packageName, true, false);
+                    if (nativeOptions instanceof ActivityOptions) return (ActivityOptions) nativeOptions;
+                } catch (RuntimeException | LinkageError unavailable) {
+                    Log.i("Native shortcut options unavailable on this firmware");
+                }
+            }
+        }
+        Class<?> manager = XposedHelpers.findClass("miui.app.MiuiFreeFormManager", classLoader);
+        Object nativeOptions = XposedHelpers.callStaticMethod(manager, "getActivityOptions",
+                context, packageName, true, false);
+        if (nativeOptions instanceof ActivityOptions) return (ActivityOptions) nativeOptions;
+        ActivityOptions fallback = ActivityOptions.makeBasic();
+        XposedHelpers.callMethod(fallback, "setLaunchWindowingMode", 5);
+        return fallback;
+    }
+
+    private void dispatchShortcut(RuntimeTarget target, Bundle launchOptions) {
+        refreshPendingLaunchTimestamp();
+        Intent request = new Intent(target.isLauncherShortcut()
+                ? ShortcutHostRuntime.ACTION_START_LAUNCHER_SHORTCUT
+                : ShortcutHostRuntime.ACTION_START_SHORTCUT)
+                .setPackage(ShortcutHostRuntime.MIUI_HOME)
+                .putExtra(ShortcutHostRuntime.EXTRA_PACKAGE, target.packageName)
+                .putExtra(ShortcutHostRuntime.EXTRA_SHORTCUT_ID, target.shortcutId)
+                .putExtra(ShortcutHostRuntime.EXTRA_OPTIONS, launchOptions);
+        if (target.isLauncherShortcut()) {
+            request.putExtra(ShortcutHostRuntime.EXTRA_INTENT_URI,
+                    target.shortcutIntentUri);
+        }
+        ShortcutHostRuntime.sendSystemUiRequest(context, request);
+        Log.i("Shortcut dispatched with native freeform options " + target.packageName
+                + "/" + target.shortcutId);
+    }
+
+    void prepareLandscapeEnterAnimation(Object change, Object taskInfo) {
+        if (change == null || taskInfo == null) return;
+        ActivityManager.RunningTaskInfo running;
+        try {
+            Object value = XposedHelpers.callMethod(taskInfo, "getTaskInfo");
+            if (!(value instanceof ActivityManager.RunningTaskInfo)) return;
+            running = (ActivityManager.RunningTaskInfo) value;
+        } catch (Throwable ignored) {
+            return;
+        }
+        Rect configuredBounds;
+        long now = SystemClock.elapsedRealtime();
+        synchronized (taskLock) {
+            if (recentLandscapeLaunchPackage == null || now > recentLandscapeLaunchUntil
+                    || !recentLandscapeLaunchPackage.equals(packageName(running))
+                    || recentLandscapeLaunchUserId != taskUserId(running)) return;
+            Rect savedBounds = recentLandscapeLaunchBounds;
+            if (savedBounds == null || savedBounds.isEmpty()) return;
+            configuredBounds = new Rect(savedBounds);
+            recentLandscapeLaunchUntil = 0L;
+        }
+        try {
+            setRectResult(change, "getStartAbsBounds", configuredBounds);
+            setRectResult(change, "getEndAbsBounds", configuredBounds);
+
+            Object configuration = XposedHelpers.getObjectField(running,
+                    "configuration");
+            Object windowConfiguration = XposedHelpers.getObjectField(
+                    configuration, "windowConfiguration");
+            XposedHelpers.callMethod(windowConfiguration, "setBounds",
+                    new Rect(configuredBounds));
+
+            Object internalTaskBounds = XposedHelpers.getObjectField(taskInfo,
+                    "mTaskBounds");
+            if (internalTaskBounds instanceof Rect) {
+                ((Rect) internalTaskBounds).set(configuredBounds);
+            }
+            float scale = numberCall(taskInfo, "getFreeformScale", 0.7f);
+            Object baseTarget = XposedHelpers.callMethod(taskInfo,
+                    "getBaseAnimTarget");
+            XposedHelpers.callMethod(baseTarget, "setBaseAnimTargetParam",
+                    new Rect(configuredBounds), scale, scale, 0f);
+
+            Object owner = controller;
+            if (owner != null) {
+                Object organizer = XposedHelpers.getObjectField(owner,
+                        "mRootTaskDisplayAreaOrganizer");
+                Object token = XposedHelpers.getObjectField(running, "token");
+                Class<?> transactionClass = XposedHelpers.findClass(
+                        "android.window.WindowContainerTransaction", null);
+                Object transaction = transactionClass.getDeclaredConstructor().newInstance();
+                XposedHelpers.callMethod(transaction, "setBounds", token,
+                        new Rect(configuredBounds));
+                XposedHelpers.callMethod(organizer, "applyTransaction", transaction);
+            }
+            Log.i("Landscape enter animation prepared at configured bounds task="
+                    + running.taskId + " bounds=" + configuredBounds
+                    + " top=" + running.topActivity);
+        } catch (Throwable error) {
+            Log.e("Cannot prepare configured enter animation task=" + running.taskId,
+                    error);
+        }
+    }
+
+    private static void setRectResult(Object target, String method, Rect bounds) {
+        try {
+            Object result = XposedHelpers.callMethod(target, method);
+            if (result instanceof Rect) ((Rect) result).set(bounds);
+        } catch (Throwable ignored) { }
+    }
+
+    private void refreshPendingLaunchTimestamp() {
+        synchronized (taskLock) {
+            if (pendingPackage == null) return;
+            pendingSince = SystemClock.elapsedRealtime();
+            launchInputProtectionUntil = pendingSince + LAUNCH_INPUT_PROTECTION_MS;
+        }
+    }
+
+    void onTaskAppeared(int taskId) {
+        Object info = taskInfo(taskId);
+        if (info != null) {
+            String packageName = packageName(info);
+            if (stormGuard.record(packageName)) {
+                Log.i("Freeform storm cooldown started package=" + packageName
+                        + " cooldownMs=" + stormGuard.remainingCooldownMs(packageName));
+            }
+            onTaskInfo(info);
+        }
+    }
+
+    void onNativeFreeformTouchDown(int taskId) {
+        if (taskId < 0) return;
+        synchronized (taskLock) {
+            if (touchedInteractionTaskId == taskId) return;
+            touchedInteractionTaskId = taskId;
+        }
+        Log.i("Native freeform touch target selected task=" + taskId);
+    }
+
+    void onTaskInfo(Object info) {
+        if (info == null) return;
+        int taskId = intCall(info, "getTaskId", -1);
+        if (taskId < 0) return;
+        boolean normal = booleanCall(info, "isNormalState", false);
+        boolean mini = booleanCall(info, "isMiniState", false);
+        boolean pinned = isPinned(info);
+        boolean taskVisible = isTaskVisible(info);
+        String actual = packageName(info);
+        boolean retainTransition = false;
+        int dismissMatchedTaskId = -1;
+        int deferredMatchedAction = ConfigContract.ACTION_NONE;
+
+        synchronized (taskLock) {
+            updateVisibleStateLocked(taskId,
+                    taskVisible && normal, taskVisible && mini, taskVisible && pinned);
+            String expected = pendingPackage;
+            boolean inMatchWindow = expected != null
+                    && SystemClock.elapsedRealtime() - pendingSince <= MATCH_WINDOW_MS;
+            boolean matchesPending = inMatchWindow && expected.equals(actual)
+                    && pendingUserId == userId(info) && !pinned;
+            if (matchesPending && (normal || mini)
+                    && touchedInteractionTaskId != taskId) {
+                touchedInteractionTaskId = -1;
+            }
+            if (matchesPending && pendingLaunchDismissRequested && (normal || mini)) {
+                logLaunchEvidence(launchEvidencePolicy.observed(pendingEvidenceGeneration),
+                        "matching task observed before requested close");
+                tasks.put(taskId, actual, normal
+                        ? FreeformTaskRegistry.State.NORMAL
+                        : FreeformTaskRegistry.State.SUSPENDED);
+                removeTaskLocked(taskId, "startup outside tap requested close");
+                clearPendingMatchLocked();
+                dismissMatchedTaskId = taskId;
+            } else {
+                FreeformTaskRegistry.Record record = tasks.get(taskId);
+                if (record != null) {
+                    if (pinned) {
+                        removeTaskLocked(taskId, "entered pin mode");
+                        return;
+                    }
+                    if (mini) {
+                        tasks.markSuspended(taskId);
+                        if (trackedTaskId == taskId) trackedTaskId = -1;
+                    } else if (normal) {
+                        tasks.markNormal(taskId);
+                        trackedTaskId = taskId;
+                        externalTrackedTaskId = -1;
+                        Log.i("Owned task interactive task=" + taskId
+                                + " tracked=" + trackedTaskId + " ownedCount=" + tasks.size());
+                    } else {
+                        retainTransition = true;
+                    }
+                }
+
+                if (matchesPending) {
+                    if (mini) {
+                        logLaunchEvidence(launchEvidencePolicy.observed(pendingEvidenceGeneration),
+                                "matching mini task observed");
+                        rememberPendingNativeBoundsLocked(taskId);
+                        tasks.put(taskId, actual, FreeformTaskRegistry.State.SUSPENDED);
+                        trackedTaskId = -1;
+                        finishPendingMatchLocked();
+                        Log.i("Fan-selected task remains in native mini state task=" + taskId);
+                    } else if (normal) {
+                        logLaunchEvidence(launchEvidencePolicy.observed(pendingEvidenceGeneration),
+                                "matching normal task observed");
+                        rememberPendingNativeBoundsLocked(taskId);
+                        tasks.put(taskId, actual, FreeformTaskRegistry.State.NORMAL);
+                        trackedTaskId = taskId;
+                        externalTrackedTaskId = -1;
+                        launchInputProtectionTaskId = taskId;
+                        deferredMatchedAction = pendingLaunchDeferredAction;
+                        finishPendingMatchLocked();
+                        Log.i("Tracking fan-launched task=" + taskId + " package=" + actual
+                                + " tracked=" + trackedTaskId + " ownedCount=" + tasks.size());
+                    }
+                }
+                if (record == null && !matchesPending) {
+                    if (normal && !mini && !pinned) {
+                        if (externalTrackedTaskId != taskId) {
+                            Log.i("Tracking native external freeform task=" + taskId
+                                    + " package=" + actual);
+                        }
+                        externalTrackedTaskId = taskId;
+                    } else if (externalTrackedTaskId == taskId) {
+                        externalTrackedTaskId = -1;
+                        Log.i("Native external freeform no longer interactive task=" + taskId);
+                    }
+                }
+            }
+        }
+
+        if (dismissMatchedTaskId >= 0) {
+            scheduleDismiss(dismissMatchedTaskId);
+            Log.i("Startup outside tap closed matched task=" + dismissMatchedTaskId);
+            return;
+        }
+        if (deferredMatchedAction != ConfigContract.ACTION_NONE) {
+            performDeferredLaunchAction(deferredMatchedAction);
+            return;
+        }
+        if (mini) {
+            QueuedLaunchQueue.Request queued = queuedLaunchQueue.peek();
+            if (queued != null) {
+                if (queued.externalPackage != null) {
+                    runQueuedExternalLaunchAfterSuspend(queued.taskId, queued.generation,
+                            "current task entered mini state");
+                } else {
+                    runQueuedLaunchAfterSuspend(queued.taskId, queued.generation,
+                            "current task entered mini state");
+                }
+            }
+        }
+        if (retainTransition) retainOwnershipDuringModeTransition(taskId);
+    }
+
+    /** Applies the same rounded clipping to a vendor task leash when HyperOS exposes it. */
+    void updateMiniSurfaceDecoration(Object info) {
+        if (info == null || !booleanCall(info, "isMiniState", false)) return;
+        Object leash = null;
+        for (String method : new String[]{"getLeash", "getSurfaceControl", "getTaskLeash"}) {
+            try {
+                leash = XposedHelpers.callMethod(info, method);
+                if (leash != null) break;
+            } catch (Throwable ignored) { }
+        }
+        if (!(leash instanceof SurfaceControl)) return;
+        SurfaceControl surface = (SurfaceControl) leash;
+        try {
+            if (!surface.isValid()) return;
+            SurfaceControl.Transaction transaction = new SurfaceControl.Transaction();
+            java.lang.reflect.Method setter = transaction.getClass().getMethod(
+                    "setCornerRadius", SurfaceControl.class, float.class);
+            setter.invoke(transaction, surface,
+                    Math.max(1f, 16f * context.getResources().getDisplayMetrics().density));
+            transaction.apply();
+        } catch (Throwable error) {
+            Log.i("Mini task leash does not support rounded clipping: "
+                    + error.getClass().getSimpleName());
+        }
+    }
+
+    void onTaskVanished(int taskId) {
+        synchronized (taskLock) {
+            if (externalTrackedTaskId == taskId) externalTrackedTaskId = -1;
+            visibleFreeformTaskIds.remove(taskId);
+            normalFreeformTaskIds.remove(taskId);
+            edgePinnedTaskIds.remove(taskId);
+            nativeLaunchBoundsByTaskId.remove(taskId);
+            removeTaskLocked(taskId, "task vanished");
+        }
+        fullscreenLaunchAfterClose.onTaskVanished(taskId);
+    }
+
+    Rect trackedBounds(boolean includeImeResizedContent) {
+        int taskId = interactionTaskId();
+        if (taskId < 0) return null;
+        boolean owned;
+        synchronized (taskLock) {
+            owned = tasks.contains(taskId);
+        }
+        Object info = taskInfo(taskId);
+        if (info == null) {
+            synchronized (taskLock) {
+                if (touchedInteractionTaskId == taskId) touchedInteractionTaskId = -1;
+                if (taskId == launchInputProtectionTaskId
+                        && SystemClock.elapsedRealtime() <= launchInputProtectionUntil) {
+                    return null;
+                }
+                if (owned) removeTaskLocked(taskId, "task info unavailable");
+                else if (externalTrackedTaskId == taskId) externalTrackedTaskId = -1;
+            }
+            return null;
+        }
+        boolean normal = booleanCall(info, "isNormalState", false);
+        boolean mini = booleanCall(info, "isMiniState", false);
+        boolean pinned = isPinned(info);
+        if (!normal || mini || pinned) {
+            synchronized (taskLock) {
+                if (touchedInteractionTaskId == taskId) touchedInteractionTaskId = -1;
+                normalFreeformTaskIds.remove(taskId);
+            }
+            if (!owned) {
+                if (externalTrackedTaskId == taskId) externalTrackedTaskId = -1;
+            } else if (mini && !pinned) {
+                synchronized (taskLock) {
+                    tasks.markSuspended(taskId);
+                    if (trackedTaskId == taskId) trackedTaskId = -1;
+                }
+            } else if (!pinned) {
+                retainOwnershipDuringModeTransition(taskId);
+            } else {
+                synchronized (taskLock) {
+                    removeTaskLocked(taskId, "tracked bounds no longer normal freeform");
+                }
+            }
+            return null;
+        }
+        try {
+            Object bounds = XposedHelpers.callMethod(info, "getScaledBounds");
+            Rect current = bounds instanceof Rect ? new Rect((Rect) bounds) : null;
+            if (!includeImeResizedContent || current == null) return current;
+            Rect restore = rectCall(info, "getRestoreNormalBounds");
+            float scale = numberCall(info, "getFreeformScale", 1f);
+            return includeRestoreBounds(current, restore, scale, true);
+        } catch (Throwable error) {
+            Log.e("Cannot read tracked task bounds", error);
+            return null;
+        }
+    }
+
+    static Rect includeRestoreBounds(Rect current, Rect restore, float scale,
+                                     boolean includeRestore) {
+        Rect result = current == null ? null : new Rect(current);
+        if (!includeRestore || restore == null || restore.isEmpty()) return result;
+        Rect visualRestore = FreeformLaunchGeometryPolicy.visualBounds(restore, scale);
+        if (result == null) return visualRestore;
+        result.union(visualRestore);
+        return result;
+    }
+
+    List<Rect> visibleFreeformBounds() {
+        List<Integer> taskIds;
+        synchronized (taskLock) {
+            taskIds = new ArrayList<>(visibleFreeformTaskIds);
+        }
+        List<Rect> bounds = new ArrayList<>();
+        Rect display = new Rect(context.getSystemService(WindowManager.class)
+                .getCurrentWindowMetrics().getBounds());
+        ImeState imeState = inputMethodState();
+        for (int taskId : taskIds) {
+            Object info = taskInfo(taskId);
+            if (info == null) {
+                synchronized (taskLock) {
+                    if (touchedInteractionTaskId == taskId) touchedInteractionTaskId = -1;
+                    updateVisibleStateLocked(taskId, false, false, false);
+                }
+                continue;
+            }
+            boolean normal = booleanCall(info, "isNormalState", false);
+            boolean mini = booleanCall(info, "isMiniState", false);
+            boolean pinned = isPinned(info);
+            boolean visible = isTaskVisible(info) && (normal || mini || pinned);
+            if (!visible) {
+                synchronized (taskLock) {
+                    updateVisibleStateLocked(taskId, false, false, false);
+                }
+                continue;
+            }
+            synchronized (taskLock) {
+                updateVisibleStateLocked(taskId, visible && normal,
+                        visible && mini, visible && pinned);
+            }
+            try {
+                boolean animating = isTaskAnimating(taskId)
+                        || booleanCall(info, "isInAnimating", false);
+                if (animating) {
+                    // HyperOS moves and resizes freeform windows through Folme. During
+                    // that gesture getScaledBounds() remains at the pre-drag position;
+                    // getScaledAnimatingBounds() is the live visual rectangle.
+                    addUniqueVisibleBounds(bounds,
+                            XposedHelpers.callMethod(info, "getScaledAnimatingBounds"),
+                            display);
+                    addUniqueVisibleBounds(bounds,
+                            XposedHelpers.callMethod(info, "getScaledDestinationBounds"), display);
+                } else {
+                    addUniqueVisibleBounds(bounds,
+                            XposedHelpers.callMethod(info, "getScaledBounds"), display);
+                }
+                if (animating || imeState.visible) {
+                    Object restoreValue = XposedHelpers.callMethod(info,
+                            "getRestoreNormalBounds");
+                    if (restoreValue instanceof Rect && !((Rect) restoreValue).isEmpty()) {
+                        float scale = numberCall(info, "getFreeformScale", 1f);
+                        addUniqueVisibleBounds(bounds,
+                                FreeformLaunchGeometryPolicy.visualBounds(
+                                        (Rect) restoreValue, scale), display);
+                    }
+                }
+            } catch (Throwable error) {
+                Log.e("Cannot read visible freeform bounds task=" + taskId, error);
+            }
+        }
+        return bounds;
+    }
+
+    private static void addUniqueVisibleBounds(List<Rect> bounds, Object value,
+                                               Rect display) {
+        if (!(value instanceof Rect) || ((Rect) value).isEmpty()) return;
+        Rect copy = new Rect((Rect) value);
+        if (!copy.intersect(display) || copy.isEmpty()) return;
+        long displayArea = (long) display.width() * display.height();
+        long area = (long) copy.width() * copy.height();
+        boolean coversDisplay = copy.width() >= display.width() * 0.96f
+                && copy.height() >= display.height() * 0.96f;
+        if (coversDisplay || area >= displayArea * 0.92f) {
+            Log.i("Ignoring transient fullscreen bounds for outside capture=" + copy);
+            return;
+        }
+        if (!bounds.contains(copy)) bounds.add(copy);
+    }
+
+    boolean isMiniEnlarged(Object info) {
+        try {
+            Rect base = rectCall(info, "getBounds");
+            float normal = normalMiniScale(info, base);
+            return normal > 0f && numberCall(info, "getFreeformScale", 0f) > normal * 1.05f;
+        } catch (RuntimeException | LinkageError | XposedHelpers.ClassNotFoundError
+                 | XposedHelpers.InvocationTargetError error) {
+            return false;
+        }
+    }
+
+    private float normalMiniScale(Object info, Rect base) {
+        if (base == null || base.isEmpty()) return 0f;
+        Class<?> utils = XposedHelpers.findClass("android.util.MiuiMultiWindowUtils", classLoader);
+        Object scale = XposedHelpers.callStaticMethod(utils, "getMiniFreeformScale", context,
+                booleanCall(info, "isLandscapeFreeform", false), base, packageName(info));
+        return scale instanceof Number ? ((Number) scale).floatValue() : 0f;
+    }
+
+    void toggleMiniScale(int taskId, Runnable unavailable) {
+        Object owner = controller;
+        if (owner == null) {
+            unavailable.run();
+            return;
+        }
+        try {
+            Executor shell = (Executor) XposedHelpers.getObjectField(owner, "mMainExecutor");
+            shell.execute(() -> {
+                Object info = taskInfo(taskId);
+                if (!MiniMediaControls.isTouchableMini(info)) return;
+                try {
+                    Rect base = rectCall(info, "getBounds");
+                    Rect visual = rectCall(info, "getScaledBounds");
+                    float normal = normalMiniScale(info, base);
+                    float current = numberCall(info, "getFreeformScale", 0f);
+                    if (base == null || visual == null || !(normal > 0f) || !(current > 0f)) {
+                        mainHandler.post(unavailable);
+                        return;
+                    }
+                    Rect display = context.getSystemService(WindowManager.class)
+                            .getCurrentWindowMetrics().getBounds();
+                    int margin = Math.round(8 * context.getResources().getDisplayMetrics().density);
+                    Rect frame = display.width() > 2 * margin && display.height() > 2 * margin
+                            ? new Rect(display.left + margin, display.top + margin,
+                            display.right - margin, display.bottom - margin) : display;
+                    float scale = Math.min(current > normal * 1.05f ? normal : normal * 1.5f,
+                            Math.min((float) frame.width() / base.width(),
+                                    (float) frame.height() / base.height()));
+                    int nextWidth = Math.round(base.width() * scale);
+                    int anchor = visual.centerX() > display.centerX() ? visual.right - nextWidth : visual.left;
+                    int left = Math.max(frame.left, Math.min(anchor, frame.right - nextWidth));
+                    int top = Math.max(frame.top, Math.min(visual.top,
+                            frame.bottom - Math.round(base.height() * scale)));
+                    Class<?> type = XposedHelpers.findClass(
+                            "com.android.wm.shell.multitasking.common.animation.MultiTaskingAnimTarget",
+                            classLoader);
+                    Object target = type.getDeclaredConstructor().newInstance();
+                    XposedHelpers.callMethod(target, "setAnimParam",
+                            new Rect(left, top, left + base.width(), top + base.height()),
+                            scale, scale, 0f);
+                    Object animation = XposedHelpers.getObjectField(owner, "mMiuiFreeformModeAnimation");
+                    // HyperOS mini transition used by MeiWindow v1.4.7.
+                    XposedHelpers.callMethod(animation, "startGestureAnimation", 11, info, target);
+                } catch (ReflectiveOperationException | RuntimeException | LinkageError
+                         | XposedHelpers.ClassNotFoundError | XposedHelpers.InvocationTargetError error) {
+                    Log.e("Cannot scale mini task=" + taskId, error);
+                    mainHandler.post(unavailable);
+                }
+            });
+        } catch (RuntimeException | LinkageError error) {
+            Log.e("Cannot dispatch mini task resize=" + taskId, error);
+            unavailable.run();
+        }
+    }
+
+    private boolean isTaskAnimating(int taskId) {
+        Object owner = controller;
+        if (owner == null) return false;
+        try {
+            Object animation = XposedHelpers.getObjectField(owner,
+                    "mMiuiFreeformModeAnimation");
+            Object result = XposedHelpers.callMethod(animation, "isAnimating", taskId);
+            return result instanceof Boolean && (Boolean) result;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    boolean hasInteractiveFreeform() {
+        synchronized (taskLock) {
+            return !normalFreeformTaskIds.isEmpty();
+        }
+    }
+
+    void launchFullscreenAfterClose(Runnable launch) {
+        fullscreenLaunchAfterClose.launch(interactionTaskId(), this::dismissTask, launch);
+    }
+
+    boolean dismissTask(int taskId) {
+        if (taskId < 0 || controller == null) return false;
+        synchronized (taskLock) {
+            clearInteractiveTaskLocked(taskId, "native close requested");
+        }
+        return scheduleDismiss(taskId);
+    }
+
+    Rect pendingLaunchBounds() {
+        Rect bounds = pendingLaunchVisualBounds;
+        long now = SystemClock.elapsedRealtime();
+        boolean awaitingMatch = pendingPackage != null && now - pendingSince <= MATCH_WINDOW_MS;
+        if (bounds == null || (!awaitingMatch && now > launchInputProtectionUntil)) return null;
+        return new Rect(bounds);
+    }
+
+    boolean abandonStalePendingLaunch(long minimumAgeMs) {
+        String failedPackage;
+        long age;
+        synchronized (taskLock) {
+            if (pendingPackage == null) return false;
+            age = SystemClock.elapsedRealtime() - pendingSince;
+            if (age < Math.max(0L, minimumAgeMs)) return false;
+            failedPackage = pendingPackage;
+            clearPendingMatchLocked();
+        }
+        Log.i("Freeform launch did not materialize; clearing input protection package="
+                + failedPackage + " age=" + age + "ms");
+        return true;
+    }
+
+    boolean dismissTrackedOrPendingLaunch() {
+        int taskId = -1;
+        synchronized (taskLock) {
+            if (launchInputProtectionTaskId >= 0
+                    && SystemClock.elapsedRealtime() <= launchInputProtectionUntil
+                    && tasks.contains(launchInputProtectionTaskId)) {
+                taskId = launchInputProtectionTaskId;
+                removeTaskLocked(taskId, "protected startup outside tap requested close");
+            } else if (pendingPackage != null
+                    && SystemClock.elapsedRealtime() - pendingSince <= MATCH_WINDOW_MS) {
+                pendingLaunchDismissRequested = true;
+                pendingLaunchDeferredAction = ConfigContract.ACTION_NONE;
+                Log.i("Startup outside tap queued close package=" + pendingPackage);
+                return true;
+            } else {
+                taskId = interactionTaskId();
+                if (taskId >= 0) {
+                    clearInteractiveTaskLocked(taskId, "outside tap requested close");
+                }
+            }
+        }
+        return taskId >= 0 && controller != null && scheduleDismiss(taskId);
+    }
+
+    boolean fullscreenTrackedOrPendingLaunch() {
+        if (queuePendingLaunchAction(ConfigContract.ACTION_FULLSCREEN)) return true;
+        return fullscreenTracked();
+    }
+
+    boolean miniTrackedOrPendingLaunch() {
+        if (queuePendingLaunchAction(ConfigContract.ACTION_PIN)) return true;
+        return miniTracked();
+    }
+
+    boolean edgePinTrackedOrPendingLaunch() {
+        if (queuePendingLaunchAction(ConfigContract.ACTION_EDGE_PIN)) return true;
+        return edgePinTracked();
+    }
+
+    private boolean queuePendingLaunchAction(int action) {
+        synchronized (taskLock) {
+            if (pendingPackage == null
+                    || SystemClock.elapsedRealtime() - pendingSince > MATCH_WINDOW_MS) {
+                return false;
+            }
+            pendingLaunchDismissRequested = false;
+            pendingLaunchDeferredAction = action;
+            Log.i("Startup outside action queued action=" + action
+                    + " package=" + pendingPackage);
+            return true;
+        }
+    }
+
+    private void performDeferredLaunchAction(int action) {
+        boolean handled;
+        if (action == ConfigContract.ACTION_PIN) {
+            handled = miniTracked();
+        } else if (action == ConfigContract.ACTION_FULLSCREEN) {
+            handled = fullscreenTracked();
+        } else if (action == ConfigContract.ACTION_EDGE_PIN) {
+            handled = edgePinTracked();
+        } else {
+            return;
+        }
+        Log.i("Startup deferred outside action=" + action + " handled=" + handled);
+    }
+
+    boolean miniTracked() {
+        int taskId = interactionTaskId();
+        Object info = taskInfo(taskId);
+        if (taskId < 0 || controller == null || info == null
+                || !booleanCall(info, "isNormalState", false)
+                || booleanCall(info, "isMiniState", false) || isPinned(info)) return false;
+        return miniTask(taskId, info);
+    }
+
+    boolean edgePinTracked() {
+        int taskId = interactionTaskId();
+        Object info = taskInfo(taskId);
+        if (taskId < 0 || controller == null || info == null
+                || !booleanCall(info, "isNormalState", false)
+                || booleanCall(info, "isMiniState", false) || isPinned(info)) return false;
+        try {
+            Object executor = XposedHelpers.getObjectField(controller, "mMainExecutor");
+            if (!(executor instanceof Executor)) {
+                throw new IllegalStateException("HyperOS Shell main executor is unavailable");
+            }
+            synchronized (taskLock) {
+                edgePinnedTaskIds.add(taskId);
+            }
+            ((Executor) executor).execute(() -> edgePinOnShellThread(taskId));
+            Log.i("Native freeform edge-pin scheduled task=" + taskId);
+            return true;
+        } catch (Throwable error) {
+            synchronized (taskLock) {
+                edgePinnedTaskIds.remove(taskId);
+            }
+            Log.e("Cannot schedule native freeform edge-pin task=" + taskId, error);
+            return false;
+        }
+    }
+
+    private void edgePinOnShellThread(int taskId) {
+        try {
+            Object info = taskInfo(taskId);
+            if (info == null || !booleanCall(info, "isNormalState", false)
+                    || booleanCall(info, "isMiniState", false) || isPinned(info)) {
+                synchronized (taskLock) {
+                    edgePinnedTaskIds.remove(taskId);
+                }
+                return;
+            }
+            Rect bounds = null;
+            Object value = XposedHelpers.callMethod(info, "getScaledBounds");
+            if (value instanceof Rect && !((Rect) value).isEmpty()) {
+                bounds = new Rect((Rect) value);
+            }
+            Rect display = context.getSystemService(WindowManager.class)
+                    .getCurrentWindowMetrics().getBounds();
+            float centerX = bounds == null ? display.exactCenterX() : bounds.exactCenterX();
+            float centerY = bounds == null ? display.exactCenterY() : bounds.exactCenterY();
+            boolean right = centerX >= display.exactCenterX();
+            float edgeX = right ? display.right : display.left;
+            float outwardVelocity = (right ? 1f : -1f) * Math.max(1800f,
+                    display.width() * 1.8f);
+            XposedHelpers.callMethod(controller, "startPinAnimation", info,
+                    edgeX, centerY, outwardVelocity, 0f);
+            Log.i("Native freeform edge-pin started task=" + taskId
+                    + " side=" + (right ? "right" : "left"));
+        } catch (Throwable error) {
+            synchronized (taskLock) {
+                edgePinnedTaskIds.remove(taskId);
+            }
+            Log.e("Cannot start native freeform edge-pin task=" + taskId, error);
+        }
+    }
+
+    private boolean miniTask(int taskId, Object info) {
+        try {
+            Object executor = XposedHelpers.getObjectField(controller, "mMainExecutor");
+            if (!(executor instanceof Executor)) {
+                throw new IllegalStateException("HyperOS Shell main executor is unavailable");
+            }
+            synchronized (taskLock) {
+                if (!tasks.contains(taskId)) {
+                    tasks.put(taskId, packageName(info), FreeformTaskRegistry.State.NORMAL);
+                }
+            }
+            ((Executor) executor).execute(() -> minimizeOnShellThread(taskId));
+            Log.i("Native current-freeform-to-mini scheduled task=" + taskId);
+            return true;
+        } catch (Throwable error) {
+            Log.e("Cannot schedule native current-freeform-to-mini task=" + taskId, error);
+            onTaskInfo(info);
+            return false;
+        }
+    }
+
+    private void runQueuedLaunchAfterSuspend(int taskId, long generation, String reason) {
+        QueuedLaunchQueue.Request pending = queuedLaunchQueue.current(generation, taskId);
+        if (pending == null || pending.target == null) return;
+        RuntimeTarget target = pending.target;
+        GestureConfig config = pending.config;
+        Runnable callback = pending.armedCallback;
+        Object info = taskInfo(taskId);
+        if (info == null || !booleanCall(info, "isMiniState", false)) {
+            int retry = queuedLaunchQueue.nextRetry(generation, taskId);
+            if (retry < 0 && queuedLaunchQueue.isCurrent(generation, taskId)) {
+                clearQueuedLaunch(generation);
+            }
+            if (retry < 0) {
+                Log.i("Queued second freeform abandoned after retries task=" + taskId);
+                return;
+            }
+            mainHandler.postDelayed(() -> runQueuedLaunchAfterSuspend(taskId, generation,
+                    "suspend retry " + retry), 300L);
+            return;
+        }
+        QueuedLaunchQueue.Request ready = queuedLaunchQueue.consumeTarget(generation, taskId);
+        if (ready == null) return;
+        Log.i("Starting queued second freeform reason=" + reason
+                + " target=" + target.packageName);
+        launchNow(target, config, callback);
+    }
+
+    private void clearQueuedLaunch(long generation) {
+        if (queuedLaunchQueue.clear(generation)) {
+            logLaunchEvidence(launchEvidencePolicy.unknown(queuedEvidenceGeneration),
+                    "queued launch cleared; no task observed");
+        }
+    }
+
+    void adjustMiniTargetIfNeeded(int animationType, Object info, Object target) {
+        int taskId = info == null ? -1 : intCall(info, "getTaskId", -1);
+        boolean owned;
+        synchronized (taskLock) {
+            owned = tasks.contains(taskId);
+        }
+        if (animationType == 4 && owned && target != null) {
+            if (!customWindowBoundsEnabledForCurrentDisplay()) return;
+            if (shouldPreserveNativeLandscapeRestore(info)) {
+                Log.i("Preserved native mini restore for landscape content task=" + taskId);
+                return;
+            }
+            try {
+                float scale = numberCall(info, "getMiniRestoreScaleX",
+                        numberCall(info, "getFreeformScale", 0.7f));
+                if (scale < 0.35f || scale > 1.2f) scale = 0.7f;
+                Rect configuredBounds = customLaunchBounds(latestConfig, scale,
+                        nativeLaunchBoundsForTask(taskId));
+                if (configuredBounds == null) return;
+                XposedHelpers.callMethod(target, "setAnimParam",
+                        configuredBounds, scale, scale, 0f);
+                Log.i("Redirected mini restore to configured bounds task=" + taskId
+                        + " bounds=" + configuredBounds);
+            } catch (Throwable error) {
+                Log.e("Cannot redirect mini restore task=" + taskId, error);
+            }
+            return;
+        }
+        Integer forcedTaskId = FORCE_RIGHT_MINI_TASK.get();
+        if (animationType != 11 || forcedTaskId == null || target == null
+                || taskId != forcedTaskId) return;
+        try {
+            float centerX = numberCall(target, "getCenterX", 0f);
+            int displayWidth = context.getSystemService(WindowManager.class)
+                    .getCurrentWindowMetrics().getBounds().width();
+            if (displayWidth <= 0 || centerX <= 0 || centerX >= displayWidth / 2f) return;
+            XposedHelpers.callMethod(target, "setCenterX", displayWidth - centerX);
+            XposedHelpers.callMethod(info, "setPreRightMini", true);
+            Log.i("Mirrored native mini target to right task=" + taskId);
+        } catch (Throwable error) {
+            Log.e("Cannot force native mini target to right task=" + taskId, error);
+        }
+    }
+
+    void adjustEdgePinRestoreTarget(Object info, Object target, Object transaction) {
+        if (!customWindowBoundsEnabledForCurrentDisplay()) return;
+        int taskId = info == null ? -1 : intCall(info, "getTaskId", -1);
+        synchronized (taskLock) {
+            if (taskId < 0 || !edgePinnedTaskIds.contains(taskId)) return;
+        }
+        if (shouldPreserveNativeLandscapeRestore(info)) {
+            Log.i("Preserved native edge-pin restore for landscape content task=" + taskId);
+            return;
+        }
+        try {
+            float scale = numberCall(info, "getFreeformScale", 0.7f);
+            if (scale < 0.35f || scale > 1.2f) scale = 0.7f;
+            Rect configuredBounds = customLaunchBounds(latestConfig, scale,
+                    nativeLaunchBoundsForTask(taskId));
+            if (configuredBounds == null) return;
+            Object resolvedTarget = target;
+            if (resolvedTarget == null) {
+                resolvedTarget = XposedHelpers.callMethod(info, "getAnimInfo");
+            }
+            if (resolvedTarget != null) {
+                XposedHelpers.callMethod(resolvedTarget, "setAnimParam",
+                        new Rect(configuredBounds), scale, scale, 0f);
+            }
+            if (transaction != null) {
+                Object running = XposedHelpers.callMethod(info, "getTaskInfo");
+                Object token = XposedHelpers.getObjectField(running, "token");
+                XposedHelpers.callMethod(transaction, "setBounds", token,
+                        new Rect(configuredBounds));
+            }
+            Log.i("Redirected edge-pin restore to configured bounds task=" + taskId
+                    + " bounds=" + configuredBounds + " scale=" + scale
+                    + " transaction=" + (transaction != null));
+        } catch (Throwable error) {
+            Log.e("Cannot redirect edge-pin restore task=" + taskId, error);
+        }
+    }
+
+    boolean stabilizeLandscapeWindowShape(Object info) {
+        if (!customWindowBoundsEnabledForCurrentDisplay()) return false;
+        int taskId = info == null ? -1 : intCall(info, "getTaskId", -1);
+        if (!shouldHoldLandscapeShape(taskId)) return false;
+        try {
+            Rect bounds = (Rect) XposedHelpers.callMethod(info, "getBounds");
+            if (bounds == null || bounds.isEmpty()) return false;
+            boolean landscapeShape = bounds.width() > bounds.height();
+            int requestedOrientation = taskRequestedOrientation(info);
+            if (FreeformOrientationPolicy.isFixedLandscape(requestedOrientation)
+                    && !landscapeShape) return false;
+            if (FreeformOrientationPolicy.isFixedPortrait(requestedOrientation)
+                    && landscapeShape) return false;
+            XposedHelpers.callMethod(info, "setIsLandscapeFreeform", landscapeShape);
+            Log.i("Suppressed automatic freeform orientation reshape task=" + taskId
+                    + " bounds=" + bounds + " landscapeShape=" + landscapeShape);
+            return true;
+        } catch (Throwable error) {
+            Log.e("Cannot stabilize landscape freeform shape task=" + taskId, error);
+            return false;
+        }
+    }
+
+    boolean suppressLandscapeShapeChange(int taskId, int orientation) {
+        if (!customWindowBoundsEnabledForCurrentDisplay()) return false;
+        if (!shouldHoldLandscapeShape(taskId) || isFlexibleOrientation(orientation)) {
+            return false;
+        }
+        Object info = taskInfo(taskId);
+        Rect bounds = info == null ? null : rectCall(info, "getBounds");
+        if (bounds == null) return false;
+        boolean landscapeShape = bounds.width() > bounds.height();
+        if (FreeformOrientationPolicy.isFixedLandscape(orientation) && !landscapeShape) {
+            return false;
+        }
+        if (FreeformOrientationPolicy.isFixedPortrait(orientation) && landscapeShape) {
+            return false;
+        }
+        Log.i("Suppressed app-requested freeform reshape in landscape task=" + taskId
+                + " orientation=" + orientation);
+        return true;
+    }
+
+    private boolean shouldHoldLandscapeShape(int taskId) {
+        synchronized (taskLock) {
+            if (taskId < 0 || !tasks.contains(taskId)) return false;
+        }
+        Rect display = context.getSystemService(WindowManager.class)
+                .getCurrentWindowMetrics().getBounds();
+        if (display.width() <= display.height()) return false;
+        Object info = taskInfo(taskId);
+        return info != null && booleanCall(info, "isNormalState", false)
+                && !booleanCall(info, "isMiniState", false) && !isPinned(info);
+    }
+
+    private static boolean isFlexibleOrientation(int orientation) {
+        return orientation == -2 || orientation == -1 || orientation == 2
+                || orientation == 3 || orientation == 4 || orientation == 10
+                || orientation == 13 || orientation == 14;
+    }
+
+    private void minimizeOnShellThread(int taskId) {
+        try {
+            FORCE_RIGHT_MINI_TASK.set(taskId);
+            XposedHelpers.callMethod(controller, "fromFreeformToMini", taskId);
+            Log.i("Native current-freeform-to-mini started task=" + taskId);
+        } catch (Throwable error) {
+            Object info = taskInfo(taskId);
+            if (info != null) onTaskInfo(info);
+            Log.e("Cannot minimize task=" + taskId, error);
+        } finally {
+            FORCE_RIGHT_MINI_TASK.remove();
+        }
+    }
+
+    boolean hideInputMethodIfNeeded() {
+        try {
+            Object executor = XposedHelpers.getObjectField(controller, "mMainExecutor");
+            if (!(executor instanceof Executor)) {
+                throw new IllegalStateException("HyperOS Shell main executor is unavailable");
+            }
+            ((Executor) executor).execute(this::hideInputMethodOnShellThread);
+            return true;
+        } catch (Throwable error) {
+            Log.e("Cannot schedule current input-method hide", error);
+            return false;
+        }
+    }
+
+    ImeState inputMethodState() {
+        Object owner = controller;
+        if (owner == null) return new ImeState(false, false, 0, 0);
+        try {
+            Object displayInfo = XposedHelpers.getObjectField(owner,
+                    "mMiuiFreeformModeDisplayInfo");
+            boolean visible = (Boolean) XposedHelpers.callMethod(displayInfo,
+                    "isImeShowing");
+            int height = ((Number) XposedHelpers.callMethod(displayInfo,
+                    "getImeHeight")).intValue();
+            int bottomInset = 0;
+            try {
+                Object insetsState = XposedHelpers.getObjectField(displayInfo, "mInsetsState");
+                Object displayFrame = XposedHelpers.callMethod(insetsState, "getDisplayFrame");
+                if (displayFrame instanceof Rect) {
+                    Object insets = XposedHelpers.callMethod(insetsState, "calculateInsets",
+                            new Rect((Rect) displayFrame), WindowInsets.Type.ime(), false);
+                    if (insets instanceof Insets) bottomInset = ((Insets) insets).bottom;
+                }
+            } catch (Throwable ignored) { }
+            return new ImeState(true, visible, height, bottomInset);
+        } catch (Throwable error) {
+            return new ImeState(false, false, 0, 0);
+        }
+    }
+
+    private void hideInputMethodOnShellThread() {
+        try {
+            Class<?> utils = XposedHelpers.findClass(
+                    "com.android.wm.shell.multitasking.miuifreeform.MiuiFreeformModeUtils",
+                    classLoader);
+            XposedHelpers.callStaticMethod(utils, "hideInputMethodIfNeed");
+            Log.i("HyperOS current input method hide requested");
+        } catch (Throwable error) {
+            Log.e("Cannot hide current input method through HyperOS", error);
+        }
+    }
+
+    boolean fullscreenTracked() {
+        return fullscreenTask(interactionTaskId());
+    }
+
+    boolean fullscreenTask(int taskId) {
+        if (taskId < 0 || controller == null) return false;
+        try {
+            synchronized (taskLock) {
+                clearInteractiveTaskLocked(taskId, "fullscreen requested");
+            }
+            XposedHelpers.callMethod(controller, "fullscreenFreeformWithoutAnim", taskId, true);
+            Log.i("Fullscreen fan-launched task=" + taskId);
+            return true;
+        } catch (Throwable error) {
+            Log.e("Cannot fullscreen tracked task=" + taskId, error);
+            return false;
+        }
+    }
+
+    int trackedTaskId() {
+        return interactionTaskId();
+    }
+
+    private boolean scheduleDismiss(int taskId) {
+        try {
+            Object executor = XposedHelpers.getObjectField(controller, "mMainExecutor");
+            if (!(executor instanceof Executor)) {
+                throw new IllegalStateException("HyperOS Shell main executor is unavailable");
+            }
+            ((Executor) executor).execute(() -> dismissOnShellThread(taskId));
+            Log.i("Native caption-close scheduled on Shell thread task=" + taskId);
+            return true;
+        } catch (Throwable error) {
+            Log.e("Cannot schedule native caption-close task=" + taskId, error);
+            return dismissImmediately(taskId);
+        }
+    }
+
+    private void dismissOnShellThread(int taskId) {
+        Object info = taskInfo(taskId);
+        if (info != null) {
+            try {
+                Object running = XposedHelpers.callMethod(info, "getTaskInfo");
+                if (!(running instanceof ActivityManager.RunningTaskInfo)) {
+                    throw new IllegalStateException("Tracked RunningTaskInfo is unavailable");
+                }
+                Object starter = XposedHelpers.getObjectField(controller,
+                        "mMulWinSwitchAnimStarter");
+                XposedHelpers.callMethod(starter, "closeFullOrFreeform", running);
+                Log.i("Native caption-close transition started on Shell thread task=" + taskId);
+                return;
+            } catch (Throwable error) {
+                Log.e("Native caption-close unavailable; falling back to immediate exit task="
+                        + taskId, error);
+            }
+        }
+        dismissImmediately(taskId);
+    }
+
+    private boolean dismissImmediately(int taskId) {
+        try {
+            XposedHelpers.callMethod(controller, "exitFreeformTask", taskId, true);
+            synchronized (taskLock) {
+                removeTaskLocked(taskId, "immediate close requested");
+            }
+            Log.i("Immediately dismissed fan-launched task=" + taskId);
+            return true;
+        } catch (Throwable error) {
+            Log.e("Cannot dismiss tracked task=" + taskId, error);
+            return false;
+        }
+    }
+
+    private void retainOwnershipDuringModeTransition(int taskId) {
+        long deadline;
+        synchronized (taskLock) {
+            FreeformTaskRegistry.Record record = tasks.get(taskId);
+            if (record == null) return;
+            long now = SystemClock.elapsedRealtime();
+            if (record.graceUntil > 0 && now >= record.graceUntil) {
+                removeTaskLocked(taskId, "unsupported mode after transition grace");
+                return;
+            }
+            if (record.graceUntil > now) return;
+            deadline = now + 2000;
+            record.graceUntil = deadline;
+            if (trackedTaskId == taskId) trackedTaskId = -1;
+        }
+        mainHandler.postDelayed(() -> {
+            synchronized (taskLock) {
+                FreeformTaskRegistry.Record record = tasks.get(taskId);
+                if (record == null || record.graceUntil != deadline) return;
+            }
+            Object current = taskInfo(taskId);
+            if (current == null) {
+                synchronized (taskLock) {
+                    removeTaskLocked(taskId, "task missing after transition grace");
+                }
+            } else {
+                onTaskInfo(current);
+            }
+        }, 2050);
+    }
+
+    private void removeTaskLocked(int taskId, String reason) {
+        FreeformTaskRegistry.Record removed = tasks.remove(taskId);
+        nativeLaunchBoundsByTaskId.remove(taskId);
+        normalFreeformTaskIds.remove(taskId);
+        if (touchedInteractionTaskId == taskId) touchedInteractionTaskId = -1;
+        if (trackedTaskId == taskId) trackedTaskId = -1;
+        if (launchInputProtectionTaskId == taskId) {
+            launchInputProtectionTaskId = -1;
+            pendingLaunchVisualBounds = null;
+            launchInputProtectionUntil = 0L;
+        }
+        if (removed != null) {
+            Log.i("Fan task ownership cleared task=" + taskId + " reason=" + reason
+                    + " tracked=" + trackedTaskId + " ownedCount=" + tasks.size());
+        }
+    }
+
+    private int interactionTaskId() {
+        synchronized (taskLock) {
+            int active = -1;
+            for (int taskId : normalFreeformTaskIds) active = taskId;
+            return selectInteractionTaskId(touchedInteractionTaskId, active,
+                    externalTrackedTaskId, trackedTaskId);
+        }
+    }
+
+    static int selectInteractionTaskId(int touchedTaskId, int activeTaskId,
+                                       int externalTaskId, int ownedTaskId) {
+        if (touchedTaskId >= 0) return touchedTaskId;
+        if (activeTaskId >= 0) return activeTaskId;
+        return externalTaskId >= 0 ? externalTaskId : ownedTaskId;
+    }
+
+    private void clearInteractiveTaskLocked(int taskId, String reason) {
+        normalFreeformTaskIds.remove(taskId);
+        if (tasks.contains(taskId)) {
+            removeTaskLocked(taskId, reason);
+            return;
+        }
+        if (touchedInteractionTaskId == taskId) touchedInteractionTaskId = -1;
+        if (externalTrackedTaskId == taskId) {
+            externalTrackedTaskId = -1;
+            Log.i("Native external freeform cleared task=" + taskId + " reason=" + reason);
+        }
+    }
+
+    private void updateVisibleStateLocked(int taskId, boolean normal,
+                                          boolean mini, boolean pinned) {
+        if (touchedInteractionTaskId == taskId && (!normal || mini || pinned)) {
+            touchedInteractionTaskId = -1;
+        }
+        if (normal || mini || pinned) {
+            visibleFreeformTaskIds.remove(taskId);
+            visibleFreeformTaskIds.add(taskId);
+        } else {
+            visibleFreeformTaskIds.remove(taskId);
+        }
+        if (normal && !mini && !pinned) {
+            normalFreeformTaskIds.remove(taskId);
+            normalFreeformTaskIds.add(taskId);
+        } else {
+            normalFreeformTaskIds.remove(taskId);
+        }
+    }
+
+    private long beginPendingMatch(String packageName, int userId, Rect visualBounds,
+                                   Rect launchBounds, Rect nativeLaunchBounds,
+                                   Intent intent, Bundle options,
+                                   boolean shortcutLaunch, long evidenceGeneration) {
+        synchronized (taskLock) {
+            long generation = ++pendingLaunchGeneration;
+            pendingEvidenceGeneration = evidenceGeneration;
+            pendingPackage = packageName;
+            pendingUserId = userId;
+            pendingSince = SystemClock.elapsedRealtime();
+            pendingLaunchVisualBounds = visualBounds == null ? null : new Rect(visualBounds);
+            pendingNativeLaunchBounds = nativeLaunchBounds == null
+                    ? null : new Rect(nativeLaunchBounds);
+            launchInputProtectionUntil = pendingSince + LAUNCH_INPUT_PROTECTION_MS;
+            launchInputProtectionTaskId = -1;
+            pendingLaunchDismissRequested = false;
+            pendingLaunchDeferredAction = ConfigContract.ACTION_NONE;
+            pendingLaunchIntent = new Intent(intent);
+            pendingLaunchOptions = new Bundle(options);
+            pendingResizeRetry = false;
+            pendingShortcutLaunch = shortcutLaunch;
+            WindowMetrics metrics = context.getSystemService(WindowManager.class)
+                    .getCurrentWindowMetrics();
+            Rect display = metrics.getBounds();
+            if (!shortcutLaunch && display.width() > display.height()) {
+                recentLandscapeLaunchPackage = packageName;
+                recentLandscapeLaunchUserId = userId;
+                recentLandscapeLaunchUntil = pendingSince + 2200L;
+                recentLandscapeLaunchBounds = launchBounds == null
+                        ? null : new Rect(launchBounds);
+            } else {
+                recentLandscapeLaunchPackage = null;
+                recentLandscapeLaunchUserId = 0;
+                recentLandscapeLaunchUntil = 0L;
+                recentLandscapeLaunchBounds = null;
+            }
+            return generation;
+        }
+    }
+
+    private void notifyLaunchArmed(Runnable onLaunchArmed) {
+        if (onLaunchArmed == null) return;
+        try {
+            onLaunchArmed.run();
+        } catch (Throwable error) {
+            Log.e("Cannot arm startup outside input capture", error);
+        }
+    }
+
+    private void logLaunchEvidence(FreeformLaunchEvidencePolicy.Transition transition,
+                                  String reason) {
+        if (transition == null) return;
+        String verdict = transition.stage == FreeformLaunchEvidencePolicy.Stage.UNKNOWN
+                ? " outcome=unconfirmed" : "";
+        Log.i("Freeform launch evidence generation=" + transition.generation
+                + " previous=" + transition.previous + " stage=" + transition.stage
+                + verdict + " reason=" + reason);
+    }
+
+    static boolean shouldClearPendingMatchForEvidence(long pendingGeneration,
+                                                       long failedGeneration) {
+        return pendingGeneration == failedGeneration;
+    }
+
+    private void clearPendingMatch(long evidenceGeneration) {
+        synchronized (taskLock) {
+            if (!shouldClearPendingMatchForEvidence(
+                    pendingEvidenceGeneration, evidenceGeneration)) return;
+            clearPendingMatchLocked();
+        }
+    }
+
+    private void clearPendingMatchLocked() {
+        finishPendingMatchLocked();
+        pendingLaunchVisualBounds = null;
+        launchInputProtectionUntil = 0L;
+        launchInputProtectionTaskId = -1;
+    }
+
+    private void finishPendingMatchLocked() {
+        pendingPackage = null;
+        pendingUserId = 0;
+        pendingSince = 0L;
+        pendingLaunchDismissRequested = false;
+        pendingLaunchDeferredAction = ConfigContract.ACTION_NONE;
+        pendingLaunchIntent = null;
+        pendingLaunchOptions = null;
+        pendingNativeLaunchBounds = null;
+        pendingResizeRetry = false;
+        pendingShortcutLaunch = false;
+    }
+
+    private void rememberPendingNativeBoundsLocked(int taskId) {
+        if (taskId < 0 || pendingNativeLaunchBounds == null
+                || pendingNativeLaunchBounds.isEmpty()) return;
+        nativeLaunchBoundsByTaskId.put(taskId, new Rect(pendingNativeLaunchBounds));
+    }
+
+    private Rect nativeLaunchBoundsForTask(int taskId) {
+        synchronized (taskLock) {
+            Rect bounds = nativeLaunchBoundsByTaskId.get(taskId);
+            return bounds == null || bounds.isEmpty() ? null : new Rect(bounds);
+        }
+    }
+
+    private void scheduleScans(long generation) {
+        mainHandler.postDelayed(() -> scanPendingTasks(generation), 40);
+        mainHandler.postDelayed(() -> scanPendingTasks(generation), 120);
+        mainHandler.postDelayed(() -> scanPendingTasks(generation), 250);
+        mainHandler.postDelayed(() -> scanPendingTasks(generation), 900);
+        mainHandler.postDelayed(() -> scanPendingTasks(generation), 2200);
+        mainHandler.postDelayed(() -> {
+            synchronized (taskLock) {
+                if (generation != pendingLaunchGeneration || pendingPackage == null
+                        || SystemClock.elapsedRealtime() - pendingSince < MATCH_WINDOW_MS) {
+                    return;
+                }
+                Log.i("No matching freeform task appeared for " + pendingPackage);
+                logLaunchEvidence(launchEvidencePolicy.unknown(pendingEvidenceGeneration),
+                        "match window expired; no task observed");
+                clearPendingMatchLocked();
+            }
+        }, MATCH_WINDOW_MS + 100);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void scanPendingTasks(long generation) {
+        synchronized (taskLock) {
+            if (generation != pendingLaunchGeneration || pendingPackage == null) return;
+        }
+        if (controller == null) return;
+        try {
+            Object repository = XposedHelpers.getObjectField(controller,
+                    "mMultiTaskingTaskRepository");
+            Object value = XposedHelpers.callMethod(repository, "getFreeformTasksInZOrder");
+            if (!(value instanceof List)) return;
+            for (Object item : (List<Object>) value) {
+                if (item instanceof Number) {
+                    Object info = taskInfo(((Number) item).intValue());
+                    if (info != null) onTaskInfo(info);
+                    synchronized (taskLock) {
+                        if (generation != pendingLaunchGeneration || pendingPackage == null) return;
+                    }
+                }
+            }
+            retryNonResizableTaskIfNeeded();
+        } catch (Throwable error) {
+            Log.e("Pending task scan failed", error);
+        }
+    }
+
+    private void retryNonResizableTaskIfNeeded() {
+        String expected = pendingPackage;
+        if (expected == null || pendingResizeRetry || pendingShortcutLaunch) return;
+        int expectedUserId = pendingUserId;
+        ActivityManager.RunningTaskInfo running = findRunningTask(expected, expectedUserId);
+        if (running == null || intCall(running, "getWindowingMode", 1) == 5) return;
+        if (expectedUserId != 0) return;
+        Intent intent = pendingLaunchIntent;
+        Bundle options = pendingLaunchOptions;
+        if (intent == null || options == null || !forceTaskResizable(running.taskId)) return;
+        pendingResizeRetry = true;
+        try {
+            context.startActivity(new Intent(intent), new Bundle(options));
+            Log.i("Retried non-resizable task as freeform task=" + running.taskId
+                    + " package=" + expected);
+        } catch (Throwable error) {
+            Log.e("Cannot retry non-resizable task=" + running.taskId, error);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private ActivityManager.RunningTaskInfo findRunningTask(String packageName, int userId) {
+        try {
+            ActivityManager manager = context.getSystemService(ActivityManager.class);
+            if (manager == null) return null;
+            for (ActivityManager.RunningTaskInfo running : manager.getRunningTasks(100)) {
+                if (packageName.equals(packageName(running))
+                        && taskUserId(running) == userId) return running;
+            }
+        } catch (Throwable error) {
+            Log.e("Cannot inspect running tasks for " + packageName, error);
+        }
+        return null;
+    }
+
+    private boolean forceTaskResizable(int taskId) {
+        try {
+            Class<?> activityTaskManager = XposedHelpers.findClass(
+                    "android.app.ActivityTaskManager", null);
+            Object service = XposedHelpers.callStaticMethod(activityTaskManager, "getService");
+            XposedHelpers.callMethod(service, "setTaskResizeable", taskId, 2);
+            Log.i("Task marked resizable for freeform task=" + taskId);
+            return true;
+        } catch (Throwable error) {
+            Log.e("Cannot mark task resizable task=" + taskId, error);
+            return false;
+        }
+    }
+
+    private Object taskInfo(int taskId) {
+        Object owner = controller;
+        if (owner == null || taskId < 0) return null;
+        try {
+            Object repository = XposedHelpers.getObjectField(owner,
+                    "mMultiTaskingTaskRepository");
+            return XposedHelpers.callMethod(repository, "getMiuiFreeformTaskInfo", taskId);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean isPinned(Object info) {
+        return booleanCall(info, "isInPinMode", false)
+                || booleanCall(info, "isNormalPinedState", false)
+                || booleanCall(info, "isMiniPinedState", false);
+    }
+
+    private static boolean isTaskVisible(Object info) {
+        try {
+            Object task = XposedHelpers.callMethod(info, "getTaskInfo");
+            return booleanCall(task, "isVisible", true);
+        } catch (Throwable ignored) {
+            // Older ROM task-info implementations do not expose visibility. Preserve
+            // the previous state-based behavior on those versions.
+            return true;
+        }
+    }
+
+    private String packageName(Object info) {
+        try {
+            Object task = XposedHelpers.callMethod(info, "getTaskInfo");
+            if (task instanceof ActivityManager.RunningTaskInfo) {
+                return packageName((ActivityManager.RunningTaskInfo) task);
+            }
+            for (String field : new String[]{"topActivity", "realActivity", "baseActivity"}) {
+                try {
+                    Object component = XposedHelpers.getObjectField(task, field);
+                    if (component instanceof ComponentName) {
+                        return ((ComponentName) component).getPackageName();
+                    }
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
+    private int userId(Object info) {
+        try {
+            Object task = XposedHelpers.callMethod(info, "getTaskInfo");
+            if (task instanceof ActivityManager.RunningTaskInfo) {
+                return taskUserId(task);
+            }
+            Object value = XposedHelpers.getObjectField(task, "userId");
+            return value instanceof Number ? ((Number) value).intValue() : 0;
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private static int taskUserId(Object task) {
+        try {
+            return XposedHelpers.getIntField(task, "userId");
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private static String packageName(ActivityManager.RunningTaskInfo running) {
+        ComponentName component = running.topActivity != null ? running.topActivity
+                : componentField(running, "realActivity");
+        if (component == null) component = running.baseActivity;
+        return component == null ? "" : component.getPackageName();
+    }
+
+    private static ComponentName componentField(Object target, String field) {
+        try {
+            Object value = XposedHelpers.getObjectField(target, field);
+            return value instanceof ComponentName ? (ComponentName) value : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private float readFreeformScale(ActivityOptions options) {
+        try {
+            Object injector = XposedHelpers.callMethod(options, "getActivityOptionsInjector");
+            float scale;
+            try {
+                scale = XposedHelpers.getFloatField(injector, "mFreeformScale");
+            } catch (Throwable ignored) {
+                Object value = XposedHelpers.callMethod(injector, "getFreeformScale");
+                scale = value instanceof Number ? ((Number) value).floatValue() : 0.7f;
+            }
+            if (scale >= 0.35f && scale <= 1.2f) return scale;
+        } catch (Throwable ignored) {}
+        return 0.7f;
+    }
+
+    private Rect readNativeLaunchBounds(ActivityOptions options) {
+        if (options == null) return null;
+        try {
+            Rect bounds = options.getLaunchBounds();
+            if (bounds != null && !bounds.isEmpty()) return new Rect(bounds);
+        } catch (Throwable ignored) { }
+        try {
+            Object value = XposedHelpers.callMethod(options, "getLaunchBounds");
+            if (value instanceof Rect && !((Rect) value).isEmpty()) {
+                return new Rect((Rect) value);
+            }
+        } catch (Throwable ignored) { }
+        return null;
+    }
+
+    private Rect customLaunchBounds(GestureConfig config, float scale,
+                                    Rect nativeLaunchBounds) {
+        WindowManager windowManager = context.getSystemService(WindowManager.class);
+        WindowMetrics metrics = windowManager.getCurrentWindowMetrics();
+        Rect display = new Rect(metrics.getBounds());
+        Insets insets = metrics.getWindowInsets().getInsetsIgnoringVisibility(
+                WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+        int edge = Math.round(12 * context.getResources().getDisplayMetrics().density);
+        FreeformLaunchGeometryPolicy.Result result = FreeformLaunchGeometryPolicy.calculate(
+                config, display, insets, edge, scale, nativeLaunchBounds);
+        if (result.logicalBounds == null) {
+            Log.i("Preserved HyperOS native freeform bounds because launch bounds"
+                    + " are unavailable landscape=" + (display.width() > display.height()));
+        }
+        return result.logicalBounds;
+    }
+
+    private boolean customWindowBoundsEnabledForCurrentDisplay() {
+        if (!HookFeatureFlags.startup().freeform()) return false;
+        Rect display = context.getSystemService(WindowManager.class)
+                .getCurrentWindowMetrics().getBounds();
+        return latestConfig.customWindowBoundsEnabledFor(
+                display.width() > display.height());
+    }
+
+    private boolean shouldPreserveNativeLandscapeRestore(Object info) {
+        WindowManager windowManager = context.getSystemService(WindowManager.class);
+        Rect display = windowManager.getCurrentWindowMetrics().getBounds();
+        int requestedOrientation = taskRequestedOrientation(info);
+        Rect restore = rectCall(info, "getRestoreNormalBounds");
+        Rect current = rectCall(info, "getBounds");
+        boolean forcedLandscapeFromLockedPortrait = isRotationLockedToPortrait();
+        return FreeformOrientationPolicy.shouldPreserveNativeLandscapeRestore(
+                display.width(), display.height(), requestedOrientation,
+                restore == null ? 0 : restore.width(),
+                restore == null ? 0 : restore.height(),
+                current == null ? 0 : current.width(),
+                current == null ? 0 : current.height(),
+                forcedLandscapeFromLockedPortrait);
+    }
+
+    private boolean isRotationLockedToPortrait() {
+        try {
+            int autoRotate = Settings.System.getInt(context.getContentResolver(),
+                    Settings.System.ACCELEROMETER_ROTATION, 1);
+            int userRotation = Settings.System.getInt(context.getContentResolver(),
+                    Settings.System.USER_ROTATION, Surface.ROTATION_0);
+            return autoRotate == 0
+                    && (userRotation == Surface.ROTATION_0
+                    || userRotation == Surface.ROTATION_180);
+        } catch (Throwable ignored) { }
+        return false;
+    }
+
+    private int targetRequestedOrientation(RuntimeTarget target) {
+        if (target == null || target.component == null) {
+            return ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+        }
+        try {
+            return context.getPackageManager().getActivityInfo(target.component, 0)
+                    .screenOrientation;
+        } catch (Throwable ignored) {
+            return ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+        }
+    }
+
+    private int requestedOrientation(Intent intent) {
+        if (intent == null || intent.getComponent() == null) {
+            return ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+        }
+        try {
+            return context.getPackageManager().getActivityInfo(intent.getComponent(), 0)
+                    .screenOrientation;
+        } catch (Throwable ignored) {
+            return ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+        }
+    }
+
+    private int taskRequestedOrientation(Object info) {
+        try {
+            Object value = XposedHelpers.callMethod(info, "getTaskInfo");
+            if (!(value instanceof ActivityManager.RunningTaskInfo)) {
+                return ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+            }
+            ActivityManager.RunningTaskInfo running =
+                    (ActivityManager.RunningTaskInfo) value;
+            try {
+                Object topInfo = XposedHelpers.getObjectField(running, "topActivityInfo");
+                if (topInfo instanceof ActivityInfo) {
+                    return ((ActivityInfo) topInfo).screenOrientation;
+                }
+            } catch (Throwable ignored) { }
+            if (running.topActivity != null) {
+                return context.getPackageManager().getActivityInfo(running.topActivity, 0)
+                        .screenOrientation;
+            }
+        } catch (Throwable ignored) { }
+        return ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+    }
+
+    private static Rect rectCall(Object target, String method) {
+        try {
+            Object value = XposedHelpers.callMethod(target, method);
+            return value instanceof Rect && !((Rect) value).isEmpty()
+                    ? new Rect((Rect) value) : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean booleanCall(Object target, String method, boolean fallback) {
+        try {
+            Object value = XposedHelpers.callMethod(target, method);
+            return value instanceof Boolean ? (Boolean) value : fallback;
+        } catch (Throwable ignored) {
+            return fallback;
+        }
+    }
+
+    private static int intCall(Object target, String method, int fallback) {
+        try {
+            Object value = XposedHelpers.callMethod(target, method);
+            return value instanceof Number ? ((Number) value).intValue() : fallback;
+        } catch (Throwable ignored) {
+            return fallback;
+        }
+    }
+
+    private static float numberCall(Object target, String method, float fallback) {
+        try {
+            Object value = XposedHelpers.callMethod(target, method);
+            return value instanceof Number ? ((Number) value).floatValue() : fallback;
+        } catch (Throwable ignored) {
+            return fallback;
+        }
+    }
+}

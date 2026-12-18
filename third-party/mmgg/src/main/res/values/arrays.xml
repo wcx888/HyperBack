@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="xposed_scope">
+        <item>com.miui.contentextension</item>
+        <item>com.xiaomi.aicr</item>
+        <item>com.tencent.mm</item>
+        <item>com.coolapk.market</item>
+        <item>android</item>
+        <item>com.android.systemui</item>
+        <item>com.miui.home</item>
+        <item>com.miui.securitycenter</item>
+        <item>com.xiaomi.trustservice</item>
+    </string-array>
+</resources>

@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="utf-8"?>
+
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/boom_page"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/boom_background_color">
+
+    <com.leaf.hyperdragshare.codex.CustomScrollView
+        android:id="@+id/boom_scroller"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_gravity="center_vertical"
+        android:layout_marginBottom="@dimen/table_margin_bottom"
+        android:layout_marginTop="@dimen/table_margin_top"
+        android:clipChildren="false"
+        android:fillViewport="true">
+
+        <FrameLayout
+            android:id="@+id/boom_table"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:clipToPadding="false"
+            android:clipChildren="false"
+            android:layout_marginTop="7dp">
+
+            <View
+                android:id="@+id/boom_selection_region"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_marginLeft="8dp"
+                android:layout_marginRight="8dp"
+                android:background="@drawable/boom_multi_select_bg"
+                android:visibility="gone" />
+
+            <com.leaf.hyperdragshare.codex.SwipeSelectView
+                android:id="@+id/boom_content"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="@dimen/page_margin_left"
+                android:layout_marginRight="@dimen/page_margin_right"
+                android:clipToPadding="false"
+                android:clipChildren="false"
+                android:background="@android:color/transparent"
+                android:orientation="vertical"
+                android:paddingBottom="@dimen/content_padding_bottom"
+                android:paddingTop="@dimen/content_padding_top" />
+
+
+        </FrameLayout>
+    </com.leaf.hyperdragshare.codex.CustomScrollView>
+
+    <TextView
+        android:id="@+id/boom_adjacent_top_hint"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="18dp"
+        android:alpha="0"
+        android:background="@drawable/boom_multi_select_bg"
+        android:ellipsize="end"
+        android:gravity="center"
+        android:maxLines="1"
+        android:paddingLeft="12dp"
+        android:paddingTop="8dp"
+        android:paddingRight="12dp"
+        android:paddingBottom="8dp"
+        android:textColor="@color/boom_chip_text_color"
+        android:textSize="15sp"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/boom_adjacent_bottom_hint"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="18dp"
+        android:alpha="0"
+        android:background="@drawable/boom_multi_select_bg"
+        android:ellipsize="end"
+        android:gravity="center"
+        android:maxLines="1"
+        android:paddingLeft="12dp"
+        android:paddingTop="8dp"
+        android:paddingRight="12dp"
+        android:paddingBottom="8dp"
+        android:textColor="@color/boom_chip_text_color"
+        android:textSize="15sp"
+        android:visibility="gone" />
+
+    <RelativeLayout
+        android:id="@+id/boom_mask"
+        android:layout_marginTop="25.4dp"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/shadow_top"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_alignParentTop="true"
+            android:background="@drawable/boom_shadow_top"/>
+
+        <RelativeLayout
+            android:id="@+id/mask_bottom"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_alignParentBottom="true"
+            android:clickable="true"
+            android:background="@drawable/boom_mask_bottom">
+
+            <ImageButton
+                android:id="@+id/mask_cancel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:layout_centerHorizontal="true"
+                android:background="@drawable/boom_cancel_bg" />
+        </RelativeLayout>
+    </RelativeLayout>
+</FrameLayout>

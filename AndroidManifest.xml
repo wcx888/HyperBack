@@ -1,0 +1,35 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <uses-sdk tools:overrideLibrary="top.yukonga.miuix.kmp.blur" />
+    <permission android:name="dev.hyperback.gestures.permission.CONTROL_DEVELOPER_SWITCH" android:protectionLevel="signature"/>
+    <uses-permission android:name="dev.hyperback.gestures.permission.CONTROL_DEVELOPER_SWITCH"/>
+    <queries><package android:name="com.tencent.mm"/><package android:name="com.eg.android.AlipayGphone"/><package android:name="io.local.hyperback"/><package android:name="dev.hyperback.handy"/><package android:name="dev.hyperback.pill"/><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent><intent><action android:name="android.settings.APPLICATION_DEVELOPMENT_SETTINGS"/></intent></queries>
+    <application android:name=".HyperBackApp" android:icon="@drawable/hb_icon" android:roundIcon="@drawable/hb_icon" android:description="@string/module_description" android:label="HyperBack" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false">
+        <service android:name=".DeveloperTile" android:label="@string/super_developer_tile" android:icon="@drawable/dev_tile" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" android:exported="true">
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true"/>
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+        </service>
+        <service android:name=".ScreenHoldTile" android:label="装睡模式" android:icon="@drawable/screen_hold" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" android:exported="true">
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true"/>
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+        </service>
+        <service android:name=".ChargingTile$Protect" android:label="电池保护模式" android:icon="@drawable/battery_full" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" android:exported="true">
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true"/>
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+        </service>
+        <activity android:name=".DeveloperTilePreferences" android:exported="true" android:excludeFromRecents="true" android:noHistory="true" android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES"/><category android:name="android.intent.category.DEFAULT"/></intent-filter>
+        </activity>
+        <provider android:directBootAware="true" android:name=".Config" android:authorities="dev.hyperback.gestures.config" android:exported="true"/>
+        <service android:name=".CornerTile" android:exported="true" android:label="左下小屏" android:icon="@drawable/back_mark" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"><intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter></service>
+        <service android:name=".CornerTile$Right" android:exported="true" android:label="右下小屏" android:icon="@drawable/back_mark" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"><intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter></service>
+        <activity android:name=".ShortcutLaunchActivity" android:exported="false" android:excludeFromRecents="true" android:noHistory="true" android:taskAffinity="" android:theme="@android:style/Theme.NoDisplay"/>
+        <activity android:name="com.leaf.hyperdragshare.codex.ScreenOcrActivity"
+            android:exported="false" android:excludeFromRecents="true" android:launchMode="singleTop"
+            android:taskAffinity="" android:theme="@style/Theme.DragShare.BigBangOverlay"/>
+        <provider android:name="com.leaf.hyperdragshare.gestures.config.ConfigProvider"
+            android:authorities="${applicationId}.gestures.config" android:exported="true" />
+        <activity android:name=".SettingsActivity" android:exported="true" android:enableOnBackInvokedCallback="false">
+            <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+        </activity>
+    </application>
+</manifest>
