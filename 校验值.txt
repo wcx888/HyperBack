@@ -1,10 +1,10 @@
-HyperBack 5.0.3 校验值
+HyperBack 5.0.6 校验值
 
-文件：HyperBack-5.0.3.apk
-大小：14837566 字节
+文件：HyperBack-5.0.6.apk
+大小：15121404 字节
 包名：dev.hyperback.gestures
-版本：5.0.3（versionCode 154）
-APK SHA-256：c1040a2be1b0fac0360633a4bcfe243fd6a690819bfadcff2b49d50e0ecb0a8b
+版本：5.0.6（versionCode 157）
+APK SHA-256：f0b83b324c264c3fe67eaef7d21ff93cc1336d007fe51de7186d5ab667172781
 签名证书 SHA-256：da9d9868b1cb2391fadbbbc3d6b114bfaecdc4f28b314d78d85e397a12d597a9
 
 签名与历史版本一致，同签名旧版可直接覆盖安装。apksigner 实测：v1=false / v2=false / v3=true。
