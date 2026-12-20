@@ -1,0 +1,120 @@
+uniform float2 size;
+uniform float3 dye;
+uniform float time;
+uniform float fillLevel;
+
+float lens(float x,float w) {
+ float u=x/w;
+ return 1./(1.+u*u);
+}
+float rounded(float2 p,float2 bounds,float radius) {
+ float2 q=abs(p)-bounds+radius;
+ return length(max(q,0.))+min(max(q.x,q.y),0.)-radius;
+}
+float3 frame(float2 p,float d,float3 glass) {
+ // Two polished boundaries separated by a dark refracting bevel.
+ float path=p.x+.46*p.y;
+ float ref=.5+.5*sin(.030*path+.48*sin(time*.36));
+ float glint=lens(path-328.,17.)+lens(path+229.,22.)+.76*lens(path-43.,12.);
+ float side=lens(abs(p.x)-459.,12.)*(.3+.9*lens(abs(p.y)-183.,24.));
+ float outer=lens(d-1.65,.72)*(.83+.61*ref);
+ float inner=lens(d-15.8,.84)*(.39+.66*(1.-ref));
+ float bevel=lens(d-5.7-2.9*ref,1.13)*(.16+.84*glint+side);
+ float sideFlash=lens(abs(p.y)-168.+.024*p.x,18.)*lens(d-6.,3.2);
+ float sweep=lens(path-202.*sin(.43*time)-97.,22.)*lens(d-5.,3.1);
+ float3 frost=mix(glass,float3(.89,1.,1.),.67);
+ return frost*(outer+inner+bevel+1.74*glint*lens(d-4.,2.5)+.84*sweep+1.43*sideFlash)
+       +glass*(.31*lens(d-19.,.92)+.29*lens(d-5.,3.)+.58*side*lens(d-13.,2.));
+
+}
+float3 caustic(float d,float strength,float3 ink) {
+ return strength*(ink*(.36*lens(d,.36)+.45*lens(d,.105))+
+       (ink*.38+.62)*lens(d,.024));
+}
+half4 main(float2 pos) {
+ float2 uv=pos/size;
+ float2 p=uv*float2(976.,596.)-float2(471.,298.);
+ float d=-rounded(p,float2(467.,294.),84.);
+ float3 glass=dye*.72+float3(.05,.17,.21);
+ if(d<0.){
+   float pin=rounded(p-float2(460.,0.),float2(42.,83.),17.);
+   float metal=.16+.99*lens(p.y+62.,7.)+.93*lens(p.y-58.,8.)+.49*lens(p.y+31.,22.)+.18*lens(pin+6.,2.);
+   float3 silver=float3(.91,.98,1.)*metal+.48*lens(pin+2.,1.6);
+   return half4(half3(silver*(1.-smoothstep(-1.,.4,pin))),1.);
+ }
+ float id=clamp(floor((p.x+440.)/88.),0.,9.);
+ float2 q=p-float2((id-4.5)*88.,0.);
+ float wall=-rounded(q,float2(42.6,271.),39.);
+ float3 col=d<26.?frame(p,d,glass):float3(0.);
+ if(wall<0.)return half4(half3(col*(1.-.36*exp(wall*.36))),1.);
+ float x=q.x/42.6, y=q.y/542.+.5;
+ float fill=clamp(fillLevel*10.-id,0.,1.);
+ float activity=smoothstep(0.,.14,min(fill,1.-fill));
+ float seed=id*2.39996;
+ float t=time*(.54+.07*cos(seed))+seed;
+ // Surface and transmitted highlights use the same clock as the liquid.
+ float phase=t*1.18+.17*sin(t*.53);
+ float crest=3.15*x+phase;
+ float wave=.009*sin(crest)+.0035*cos(4.3*x-.76*phase)+.005*x*x;
+ float ripple=.006+.005*cos(crest+.62);
+ float depth=y-1.+fill+activity*wave;
+ float meniscus=lens(depth+.002,.0024)+.52*lens(depth-ripple,.004);
+ col+=activity*(glass+.42)*(.39*meniscus+.09*lens(depth,.017));
+ float wet=mix(smoothstep(-.002,.002,depth),1.,smoothstep(.99,1.,fill))*smoothstep(0.,.003,fill);
+ float cap=clamp((abs(q.y)-232.)/39.,0.,1.);
+ float endLight=lens(wall-13.,2.5)*cap*cap;
+ float3 crystal=mix(glass,float3(.22,1.,.98),.32*dye.g);
+ float3 specular=mix(crystal,float3(1.),.84);
+ float drift=.12*sin(time*.43+seed);
+ float stripe=lens(wall-1.45,.64);
+ float flank=lens(wall-6.4-.92*sin(y*10.+seed),.83);
+ float key=lens(y-.19-.064*x-drift,.068)+lens(y-.83+.09*x+drift,.057);
+ col+=crystal*(.28*stripe+.21*flank+.17*endLight);
+ float3 ink=dye*float3(1.-.37*dye.g,1.,1.-.36*dye.g);
+ col+=glass*(.025+.095*lens(wall,5.)+.036*cap);
+ if(wet>0.){
+   float a=8.3*y+.86*sin(4.1*y+t*.46)+t*.68;
+   float b=10.4*y+.71*cos(5.6*y-t*.39)-t*.53+seed;
+   float current=activity*sin(phase+13.*y)*.14;
+   float bend=x*(.79+.21*x*x)+.052*x*lens(wall-8.,3.3);
+   float A=bend-.96*sin(a+.32*x+current+.34*cos(b*.7));
+   float B=bend-.98*cos(b-.28*x-current+.27*sin(a*.81));
+   float focus=lens(A-B,.41);
+   float3 water=ink*(.075+.21*y*y+.052*sin(a+b)+.21*lens(wall-8.,4.)+.22*cap);
+   water+=ink*(.37*lens(A+.23,.31)*focus+.28*lens(B-.32,.35)+.27*lens(wall-14.,10.)*cap);
+   water+=float3(.69,1.,.91)*(.92*lens(A,.060)*lens(B,.19)+.25*endLight);
+   float3 paths=caustic(A,.35+.32*cos(a)+.37*focus,ink)
+               +caustic(B,.31+.26*sin(b)+.36*focus,ink);
+   water+=activity*(glass+.12)*(.22*lens(depth-.025,.047)+.25*lens(wall-10.,6.));
+   water+=paths*(.78+.38*activity-.16*smoothstep(.98,1.,fillLevel));
+   water+=activity*(glass+.28)*(.57*lens(depth-.012-ripple,.003)+.31*lens(depth-.009,.011));
+   water+=(glass+.65)*activity*(.62*lens(depth,.002)+.48*lens(depth-ripple,.0025)+.15*lens(depth,.021));
+   col+=activity*glass*.24*lens(depth,.012);
+   col+=wet*water*(.08+.92*smoothstep(3.,7.,wall));
+   // One bubble per moving grid band. Fade before the surface and glass.
+   float band=(y+time*(.062+.023*sin(seed)))*6.+seed;
+   float k=floor(band)+seed;
+   float2 offset=float2(q.x-24.*sin(k*5.3+.35*sin(t+y*9.)),(fract(band)-.5)*90.);
+   float rad=3.4+2.1*sin(k*17.);
+   float dist=length(offset);
+   float2 micro=float2(q.x-25.*cos(3.8*(floor(band+.48)+seed)+.22*sin(t)),(fract(band+.48)-.5)*90.);
+   float m=length(micro);
+   col+=smoothstep(.018,.055,depth)*smoothstep(5.,11.,wall)*
+        (.55+.45*activity)*(.52*glass*lens(m-1.6,.42)+.78*lens(length(micro+float2(.6,1.)),.52));
+   float shine=lens(length(offset+float2(.44,.54)*rad),.86);
+   col+=smoothstep(.014,.052,depth)*smoothstep(5.,13.,wall)*(.59*lens(dist-rad,.57)*glass+shine+.59*lens(length(offset-float2(.46,.51)*rad),.74));
+ }
+ // Curved softbox reflections on the outer and inner faces of each capsule.
+ float arc=abs(q.y)+17.*x*x;
+ float crown=lens(arc-258.,1.58)*lens(x-drift,.32);
+ float glint=lens(arc-266.,.98)*lens(x+.24+drift,.41);
+ float lip=lens(wall-3.2,.97)*cap*cap;
+ float reflection=1.48*crown+1.13*glint+.52*lip;
+ float internal=lens(wall-11.,1.45)*(.23+.77*key);
+ col+=crystal*(.35*internal+.16*endLight);
+ col*=1.-.61*lens(wall-4.4,1.2)-.52*lens(wall-9.2,1.75)*cap;
+ col+=specular*(reflection+stripe*(.11+.68*cap+.63*key)+flank*(.082+.44*key));
+ col+=crystal*(.32*lens(wall-7.6,2.4)*key+.24*lens(arc-258.,5.)*cap);
+ float textZone=lens((uv.x-.798)*6.5,.83)*lens(uv.y-.516,.15);
+ return half4(half3(clamp(col*(1.-.68*textZone),0.,1.)),1.);
+}

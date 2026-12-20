@@ -38,7 +38,7 @@ public final class SettingsActivity extends ComponentActivity {
         }
         navigationHost = new FrameLayout(this);
         navigationHost.setBackground(new GlassSurface(navigationHost,0,true));
-        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0xffcde7f6));
+        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0xfff6f6f8));
         stockNavigation = new StockSettingsNavigation(this,() -> open(parentPage(page),true));
         navigationHost.addView(stockNavigation.getView(),new FrameLayout.LayoutParams(-1,-1));
         navigationHost.setOnApplyWindowInsetsListener((view,insets) -> {
@@ -48,7 +48,7 @@ public final class SettingsActivity extends ComponentActivity {
         });
         setContentView(navigationHost);
         backNavigation = new OnBackPressedCallback(false) {
-            @Override public void handleOnBackPressed() { open(parentPage(page),true); }
+            @Override public void handleOnBackPressed() { if(page==0 && homeSearch!=null){homeSearch.setText("");homeSearch.clearFocus();return;} open(parentPage(page),true); }
         };
         getOnBackPressedDispatcher().addCallback(this,backNavigation);
         render();
@@ -99,7 +99,6 @@ public final class SettingsActivity extends ComponentActivity {
         int center=android.view.Gravity.CENTER;
         if(rear){
             RearCharge v=(RearCharge)RearCharge.preview(this,style,demoLevel);
-            v.expandedPreview=true;
             box.addView(v,new android.widget.FrameLayout.LayoutParams(-1,-2,center));
         }else{
             WaveView v=new WaveView(this,e->{},style==2);
@@ -108,9 +107,7 @@ public final class SettingsActivity extends ComponentActivity {
             android.widget.TextView label=new android.widget.TextView(this);
             label.setText(demoLevel+"%");label.setTextSize(56);label.setGravity(center);
             if(style==2){
-                android.text.SpannableString sample=new android.text.SpannableString(demoLevel+"%\n"+(demoLevel==100?"充电完成":"最高 90 W"));
-                sample.setSpan(new android.text.style.RelativeSizeSpan(.43f),sample.toString().indexOf('\n')+1,sample.length(),33);
-                label.setText(sample);
+                label.setText(ChargeReadout.demo().label(demoLevel));
             }
             label.setTextColor(-1);label.setShadowLayer(9,0,3,0xaa000000);
             box.addView(label,new android.widget.FrameLayout.LayoutParams(-2,-2,center));
@@ -151,6 +148,13 @@ public final class SettingsActivity extends ComponentActivity {
 
     private void open(int target,boolean back) {
         if (target == page) return;
+        if(page==0 && !searchText.isEmpty() && tabIndex(target)<0){
+            directoryOrigin=0;directoryTarget=target;
+        }
+        if(page==0 && getCurrentFocus() instanceof EditText input){
+            getSystemService(android.view.inputmethod.InputMethodManager.class).hideSoftInputFromWindow(input.getWindowToken(),0);
+            input.clearFocus();
+        }
         if ((page==FIND || page==ACTIVE) && !back) { directoryOrigin=page;directoryTarget=target; }
         if (target==0 || target==FIND || target==ACTIVE) {directoryTarget=directoryOrigin=-1;}
         if (currentScroll != null) pageOffsets[page] = currentScroll.getScrollY();
@@ -195,7 +199,7 @@ public final class SettingsActivity extends ComponentActivity {
         row.addView(copy,new LinearLayout.LayoutParams(0,-2,1));
         label(copy,title,16).setPadding(0,0,0,0);
         if (!description.isEmpty()) label(copy,description,14).setPadding(0,dp(2),0,0);
-        Glyph arrow = new Glyph(this,Glyph.NEXT,0xff496783);
+        Glyph arrow = new Glyph(this,Glyph.NEXT,0xffa2a2aa);
         row.addView(arrow,new LinearLayout.LayoutParams(dp(18),dp(18)));
         parent.addView(row,new LinearLayout.LayoutParams(-1,-2));
     }
@@ -218,7 +222,7 @@ public final class SettingsActivity extends ComponentActivity {
         Button button = new Button(this,null,android.R.attr.borderlessButtonStyle);
         button.setAllCaps(false);
         button.setText(text);
-        button.setTextColor(0xff203b65);
+        button.setTextColor(0xff19191c);
         button.setTextSize(16);
         button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         button.setBackground(rowFeedback());
@@ -258,25 +262,28 @@ public final class SettingsActivity extends ComponentActivity {
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
 
     private LinearLayout section(LinearLayout parent, String title) {
-        if (title != null) label(parent,title,16).setAccessibilityHeading(true);
+        if (title != null) {
+            TextView heading=label(parent,title,16);
+            heading.setTextSize(14);
+            heading.setTextColor(0xff717179);
+            heading.setPadding(dp(12),dp(20),dp(12),dp(8));
+            heading.setAccessibilityHeading(true);
+        }
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(4),dp(4),dp(4),dp(4));
-        card.setBackground(new GlassSurface(card,dp(26),false));
-        parent.addView(card);
+        card.setBackground(new GlassSurface(card,dp(21),false));
+        var layout = new LinearLayout.LayoutParams(-1,-2);
+        if (title == null && parent.getChildCount()>0 &&
+                parent.getChildAt(parent.getChildCount()-1).getBackground() instanceof GlassSurface)
+            layout.topMargin=dp(14);
+        parent.addView(card,layout);
         return card;
-    }
-
-    private final android.graphics.Rect glassVisible = new android.graphics.Rect();
-    private void refreshGlass(android.view.View view) {
-        if (view.getVisibility() != View.VISIBLE) return;
-        if (view.getBackground() instanceof GlassSurface && view.getLocalVisibleRect(glassVisible)) view.invalidate();
-        if (view instanceof android.view.ViewGroup group)
-            for (int i=0;i<group.getChildCount();i++) refreshGlass(group.getChildAt(i));
     }
 
     private void render() {
         refreshAdvancedControls.clear();
+        homeSearch=null;
         if (page == ORIGINAL_GESTURES) {
             settingsFrame = new FrameLayout(this);
             settingsFrame.addView(StockSettingsNavigation.gesturePage(this,new GestureGlassControls(this),
@@ -292,7 +299,6 @@ public final class SettingsActivity extends ComponentActivity {
         int previousY = currentScroll == null ? initialScroll : currentScroll.getScrollY();
         ScrollView scroll = currentScroll = new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
-        scroll.setOnScrollChangeListener((v,x,y,oldX,oldY) -> { if (y != oldY) refreshGlass(v); });
         scroll.post(() -> scroll.scrollTo(0, previousY));
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -329,7 +335,6 @@ public final class SettingsActivity extends ComponentActivity {
             bar.select(tabIndex(page));
             scroll.setOnScrollChangeListener((view,x,y,oldX,oldY) -> {
                 if (y != oldY) {
-                    refreshGlass(view);
                     if (header != null) header.getChildAt(0).invalidate();
                 }
             });
@@ -453,7 +458,7 @@ public final class SettingsActivity extends ComponentActivity {
                 previewLayout.setMargins(dp(12),dp(6),dp(12),0);
                 demo.setBackgroundColor(0xff000000);
                 chargeOptions.addView(demo,previewLayout);
-                detailRow(chargeOptions,"预览电量",demoLevel==100?"100% · 充电完成":demoLevel+"% · 示例功率 90 W",()->
+                detailRow(chargeOptions,"预览电量",demoLevel+"% · 示例功率 90 W",()->
                     GlassDialogs.adjustValue(this,"预览电量","仅改变预览，不会修改电池状态。","%",demoLevel,0,100,v->{demoLevel=v;render();}));
             }
             option(chargeOptions,prefs,RearCharge.KEEP,"亮屏时持续显示");
@@ -526,6 +531,7 @@ public final class SettingsActivity extends ComponentActivity {
                 label(gestures,"启用 mBack 后即可配置区域和手势动作。",14);
                 return;
             }
+            option(gestures,prefs,"mback_haptic","手势触发时震动");
             LinearLayout tests = section(content,"快捷入口");
             detailRow(tests,"试运行扫一扫和付款码","点击后直接打开对应入口，已绑定的应用或页面可长按动作行试运行。",
                     () -> pick("试运行快捷入口",new String[]{"微信付款码","微信扫一扫","支付宝付款码","支付宝扫一扫"},
@@ -777,8 +783,8 @@ public final class SettingsActivity extends ComponentActivity {
         list.addView(control.toggle,new LinearLayout.LayoutParams(-1,-2));
         label(list,description,14).setPadding(dp(14),0,dp(14),dp(8));
         status.setTextSize(13);
-        status.setTextColor(0xff53616f);
-        status.setPadding(0,dp(4),dp(10),0);
+        status.setTextColor(0xff787880);
+        status.setPadding(dp(14),dp(2),dp(14),dp(12));
         status.setVisibility(View.GONE);
         list.addView(status);
         refreshAdvancedControls.add(() -> control.request(null));
@@ -835,11 +841,13 @@ public final class SettingsActivity extends ComponentActivity {
 
     private void renderSupport(LinearLayout content,SharedPreferences prefs) {
         if (page == SETTINGS) {
-            detailRow(section(content,"配置管理"),"备份与恢复","导出配置，或预览备份后合并",this::backupMenu);
-            LinearLayout tools = section(content,"模块管理");
-            link(tools,SCOPES,"单独重新加载一个作用域");
-            link(tools,SAFE,prefs.getBoolean("safe_mode",false) ? "已开启 · 重启后生效" : "关闭模块功能以排查问题");
-            link(section(content,"诊断"),LOGS,prefs.getBoolean("record_logs",false) ? "正在记录" : "记录、查看与导出");
+            LinearLayout tools=section(content,"模块管理");
+            link(tools,SCOPES,"按作用域重新加载");
+            LinearLayout data=section(content,"数据管理");
+            detailRow(data,"备份与恢复","导出配置或合并备份",this::backupMenu);
+            LinearLayout debug=section(content,"故障排查");
+            link(debug,SAFE,prefs.getBoolean("safe_mode",false)?"已开启":"暂停模块功能以排查问题");
+            link(debug,LOGS,prefs.getBoolean("record_logs",false)?"正在记录":"记录、查看与导出");
         } else if (page == ABOUT) {
             LinearLayout card = section(content,"应用信息");
             card.setPadding(dp(16),dp(15),dp(16),dp(12));
@@ -850,7 +858,7 @@ public final class SettingsActivity extends ComponentActivity {
             catch (android.content.pm.PackageManager.NameNotFoundException ignored) {}
             label(card,"版本 "+version,16);
             label(card,"面向澎湃 OS 的 LSPosed 模块，支持 mBack 手势、扇形与蜂巢菜单、等比单手小屏、小窗、游戏、背屏与充电动画，也可自定义截屏、状态栏和系统桌面。",14);
-            label(card,"手势增强基于 MMGG。双排信号、网速、桌面和截屏功能参考 HyperCeiler。玻璃界面使用 Backdrop。",14);
+            label(card,"手势增强基于 MMGG。双排信号、网速、桌面和截屏功能参考 HyperCeiler。玻璃界面使用 Backdrop。搜索和设置布局参考 HyperMax，导航交互参考 LiquidTab。",14);
         } else if (page == SCOPES) {
             LinearLayout list = section(content,"选择作用域");
             String[] summaries = {"系统框架须重启手机后重新加载","系统界面会短暂消失后恢复","关闭小爱进程，下次调用时重新加载","关闭手机管家，下次进入游戏工具箱时重新加载","重载背屏中心，背屏可能短暂熄灭","关闭系统桌面，下次回到桌面时重新加载"};
@@ -893,7 +901,7 @@ public final class SettingsActivity extends ComponentActivity {
                 readLog(output,choice);
             });
             log.addView(sources,new LinearLayout.LayoutParams(-1,dp(86)));
-            output.setTextColor(0xff203b65);
+            output.setTextColor(0xff19191c);
             output.setTextIsSelectable(true);
             output.setTypeface(android.graphics.Typeface.MONOSPACE);
             output.setPadding(dp(10),dp(10),dp(10),dp(10));
@@ -978,7 +986,7 @@ public final class SettingsActivity extends ComponentActivity {
                 var copy = new android.text.SpannableString(labels[i]+"\n"+descriptions[i]);
                 int start = labels[i].length()+1;
                 copy.setSpan(new android.text.style.RelativeSizeSpan(.84f),start,copy.length(),0);
-                copy.setSpan(new android.text.style.ForegroundColorSpan(0xff496783),start,copy.length(),0);
+                copy.setSpan(new android.text.style.ForegroundColorSpan(0xffa2a2aa),start,copy.length(),0);
                 item.setText(copy);
             }
             item.setMinHeight(dp(48));
@@ -1290,7 +1298,7 @@ public final class SettingsActivity extends ComponentActivity {
         TextView view = new TextView(this);
         view.setText(text);
         view.setTextSize(size);
-        view.setTextColor(size == 14 ? 0xff53616f : 0xff263d4a);
+        view.setTextColor(size == 14 ? 0xff787880 : 0xff161619);
         if (size > 14) view.setTypeface(android.graphics.Typeface.create("sans-serif-medium",0));
         int inset = parent.getBackground() instanceof GlassSurface ? dp(12) : 0;
         view.setPadding(inset,dp(size == 16 ? 16 : 4),inset,dp(6));
@@ -1521,8 +1529,8 @@ public final class SettingsActivity extends ComponentActivity {
         EditText input=new EditText(this);
         if(search) {
             input.setHint("搜索功能，例如 扫码、网速、背屏");
-            input.setSingleLine();input.setTextSize(16);input.setTextColor(0xff203747);
-            input.setHintTextColor(0xff526a7b);input.setBackground(rounded(0x68ffffff,24));
+            input.setSingleLine();input.setTextSize(16);input.setTextColor(0xff17171a);
+            input.setHintTextColor(0xff85858c);input.setBackground(rounded(0xffffffff,24));
             input.setPadding(dp(18),dp(12),dp(18),dp(12));input.setText(searchText);
             content.addView(input,new LinearLayout.LayoutParams(-1,dp(54)));
         } else label(content,"按已保存的配置列出，实际加载取决于机型、作用域和重启状态。",14);
@@ -1546,7 +1554,7 @@ public final class SettingsActivity extends ComponentActivity {
     }
     private interface FeatureIndex {void add(int id,String summary,boolean active);}
     private void indexFeatures(SharedPreferences p,FeatureIndex i){
-            i.add(1,"小白条 · 点击、长按、微信、支付宝、扫码、手电筒",p.getBoolean("tap",true));
+            i.add(1,"小白条 · 点击、长按、震动、微信、支付宝、扫码、手电筒",p.getBoolean("tap",true));
             if(android.os.Build.VERSION.SDK_INT>=33) {
                 i.add(ORIGINAL_GESTURES,"底角斜滑、扇形、蜂巢、快捷方式、启动方式",gestureConfigured());
             } else i.add(THUMB_PALETTE,"快捷动作",p.getBoolean(ThumbPalette.ENABLED,false));
@@ -1574,9 +1582,41 @@ public final class SettingsActivity extends ComponentActivity {
             i.add(SCOPES,"重启作用域",false);
     }
 
+    private EditText homeSearch;
     private void homeMenu(LinearLayout content,SharedPreferences prefs){
-        LinearLayout top=section(content,null);
-        homeEntry(top,FIND,android.R.drawable.ic_menu_search,0xff1677bc);
+        LinearLayout bar=section(content,null);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(15),0,dp(4),0);
+        ImageView magnifier=new ImageView(this);
+        magnifier.setImageResource(android.R.drawable.ic_menu_search);
+        magnifier.setColorFilter(0xff888890);
+        bar.addView(magnifier,new LinearLayout.LayoutParams(dp(22),dp(22)));
+        EditText input=homeSearch=new EditText(this);
+        input.setSingleLine();input.setTextSize(16);input.setBackground(null);
+        input.setOnEditorActionListener((v,action,event)->{
+            if(action!=android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH)return false;
+            getSystemService(android.view.inputmethod.InputMethodManager.class).hideSoftInputFromWindow(v.getWindowToken(),0);return true;
+        });
+        input.setTextColor(0xff19191b);input.setHintTextColor(0xff85858e);
+        input.setHint("搜索功能");input.setPadding(dp(9),0,0,0);
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        input.setText(searchText);input.setSelection(searchText.length());
+        bar.addView(input,new LinearLayout.LayoutParams(0,dp(50),1));
+        TextView clear=new TextView(this);
+        clear.setText("取消");clear.setTextColor(0xff176af5);clear.setTextSize(15);
+        clear.setGravity(Gravity.CENTER);
+        bar.addView(clear,new LinearLayout.LayoutParams(dp(58),dp(48)));
+        clear.setOnClickListener(v->{
+            input.setText("");input.clearFocus();
+            getSystemService(android.view.inputmethod.InputMethodManager.class).hideSoftInputFromWindow(input.getWindowToken(),0);
+        });
+        LinearLayout results=section(content,null);
+        ((LinearLayout.LayoutParams)results.getLayoutParams()).topMargin=dp(12);
+        LinearLayout menu=new LinearLayout(this);
+        menu.setOrientation(LinearLayout.VERTICAL);content.addView(menu);
+        LinearLayout top=section(menu,null);
+        ((LinearLayout.LayoutParams)top.getLayoutParams()).topMargin=dp(12);
         TextView status=homeEntry(top,ACTIVE,android.R.drawable.ic_menu_agenda,0xff00816d);
         Runnable refresh=()->{
             if(page!=0)return;
@@ -1587,15 +1627,41 @@ public final class SettingsActivity extends ComponentActivity {
         refresh.run();
         refreshAdvancedControls.add(refresh);
         status.postDelayed(refresh,900);
-        LinearLayout core=section(content,"核心功能");
+        LinearLayout core=section(menu,"核心功能");
         homeEntry(core,INPUTS,android.R.drawable.ic_menu_edit,0xff126cd6);
         homeEntry(core,WINDOWS,android.R.drawable.ic_menu_agenda,0xff7353bd);
         homeEntry(core,REAR_SCREEN,android.R.drawable.ic_menu_camera,0xff16798c);
         homeEntry(core,ENERGY,android.R.drawable.ic_lock_idle_charging,0xff14814d);
-        LinearLayout system=section(content,"系统增强");
+        LinearLayout system=section(menu,"系统增强");
         homeEntry(system,LAUNCHER,android.R.drawable.ic_menu_sort_by_size,0xffb45412);
         homeEntry(system,UI_GROUP,android.R.drawable.ic_menu_view,0xff1869ac);
         homeEntry(system,FRAMEWORK,android.R.drawable.ic_menu_manage,0xff475a79);
+        Runnable filter=()->{
+            if(page!=0 || homeSearch!=input)return;
+            searchText=input.getText().toString();
+            String key=searchText.strip().toLowerCase(java.util.Locale.ROOT).replace(" ","");
+            boolean searching=!key.isEmpty() || input.hasFocus();
+            backNavigation.setEnabled(searching);
+            clear.setVisibility(searching?View.VISIBLE:View.GONE);
+            menu.setVisibility(searching?View.GONE:View.VISIBLE);
+            results.setVisibility(searching?View.VISIBLE:View.GONE);
+            results.removeAllViews();
+            if(!searching)return;
+            if(key.isEmpty())label(results,"常用功能",14);
+            indexFeatures(prefs,(id,summary,active)->{
+                String name=(titles[id]+summary).toLowerCase(java.util.Locale.ROOT).replace(" ","");
+                if(key.isEmpty()?id==1||id==CAPTURE||id==REAR_CHARGE||id==DOCK:name.contains(key))
+                    detailRow(results,titles[id],summary,()->open(id));
+            });
+            if(results.getChildCount()==0)label(results,"未找到相关功能，试试「背屏」或「网速」",15);
+        };
+        input.setOnFocusChangeListener((v,f)->filter.run());
+        input.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int a,int b,int c){}
+            public void onTextChanged(CharSequence s,int a,int b,int c){}
+            public void afterTextChanged(android.text.Editable s){filter.run();}
+        });
+        filter.run();
     }
 
     private TextView homeEntry(LinearLayout card,int id,int icon,int color){
@@ -1603,19 +1669,23 @@ public final class SettingsActivity extends ComponentActivity {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setBackground(rowFeedback());
         row.setPadding(dp(13),dp(7),dp(12),dp(7));
-        row.setMinimumHeight(dp(51));
+        row.setMinimumHeight(dp(54));
         android.widget.ImageView badge=new android.widget.ImageView(this);
         badge.setImageResource(icon);
         badge.setColorFilter(color);
-        badge.setBackground(rounded(0x75ffffff,11));
+        android.graphics.drawable.GradientDrawable jelly=new android.graphics.drawable.GradientDrawable(
+            android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+            new int[]{0xfffdfeff,(color&0xffffff)|0x17000000,(color&0xffffff)|0x42000000});
+        jelly.setCornerRadius(dp(11));jelly.setStroke(1,(color&0xffffff)|0x37000000);
+        badge.setBackground(jelly);
         badge.setPadding(dp(5),dp(5),dp(5),dp(5));
         row.addView(badge,new LinearLayout.LayoutParams(dp(32),dp(32)));
         TextView text=new TextView(this);
         text.setText(titles[id]);text.setTextSize(id==ACTIVE?14:16);
-        text.setTextColor(id==FIND?0xff426381:0xff203747);
+        text.setTextColor(id==FIND?0xff77777e:0xff17171a);
         text.setPadding(dp(12),0,dp(5),0);
         row.addView(text,new LinearLayout.LayoutParams(0,-2,1));
-        row.addView(new Glyph(this,Glyph.NEXT,0xff496783),new LinearLayout.LayoutParams(dp(17),dp(17)));
+        row.addView(new Glyph(this,Glyph.NEXT,0xffa2a2aa),new LinearLayout.LayoutParams(dp(17),dp(17)));
         row.setOnClickListener(v->open(id));
         card.addView(row,new LinearLayout.LayoutParams(-1,-2));
         return text;

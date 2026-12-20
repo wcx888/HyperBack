@@ -10,7 +10,7 @@ import com.leaf.hyperdragshare.gestures.config.ConfigStore;
 import com.leaf.hyperdragshare.gestures.config.ConfigContract;
 
 final class SettingsFile {
-    private static final Set<String> flags=Set.of("tap","regions","corner_regions","hide_pill","immersive","immersive_all",
+    private static final Set<String> flags=Set.of("tap","mback_haptic","regions","corner_regions","hide_pill","immersive","immersive_all",
             "charge_screen","charge_lock_only",RearDisplayRules.MASTER,RearDisplayRules.SMART,RearDisplayRules.FLIP,
             RearDisplayRules.FLIP_BACK_OFF,RearCharge.ENABLED,RearCharge.KEEP,RearCharge.AMBIENT,RearFlip.LOCK_WALLPAPER,
             CornerRanges.ENABLED,DualMobileSignal.ENABLED,GameFollowUp.ENABLED,ScreenHold.DOUBLE_TAP,

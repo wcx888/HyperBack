@@ -25,7 +25,14 @@ final class ScreenCharge extends BroadcastReceiver {
     private boolean configurationKnown, enabled, listening;
     private final IntentFilter events = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
     private int broadcastLevel = -1;
-    private int chargingLimitWatts;
+    private final ChargeReadout readout=new ChargeReadout();
+    private TextView currentLabel;
+    private boolean currentGlass;
+    private void updateLabel(){
+        if(currentLabel==null || broadcastLevel<0)return;
+        currentLabel.setText(currentGlass?readout.label(broadcastLevel):broadcastLevel+"%");
+        if(wave!=null)wave.setProgress(broadcastLevel);
+    }
     static volatile long lastNativeAnimation = -5000;
     private static ScreenCharge active;
     private long lastOverlay = -5000;
@@ -39,6 +46,7 @@ final class ScreenCharge extends BroadcastReceiver {
                 receiver.context = context;
             active = receiver;
             IntentFilter filter = receiver.events;
+            filter.addAction(ChargeReadout.ACTION);
             filter.addAction(Intent.ACTION_SCREEN_OFF);
             filter.addAction(Intent.ACTION_SCREEN_ON);
             filter.addAction(Intent.ACTION_POWER_CONNECTED);
@@ -88,7 +96,7 @@ final class ScreenCharge extends BroadcastReceiver {
             if (!enabled) {
                 if (listening) { context.unregisterReceiver(this); listening = false; }
                 broadcastLevel = -1;
-                chargingLimitWatts = 0;
+                readout.reset();
                 lastConnection = lastOverlay = -5000;
                 pending = false;
                 main.removeCallbacks(showPending);
@@ -113,7 +121,13 @@ final class ScreenCharge extends BroadcastReceiver {
             dismiss();
             return;
         }
+        if (ChargeReadout.ACTION.equals(action)) {
+            readout.power(context,intent);
+            updateLabel();
+            return;
+        }
         if (Intent.ACTION_POWER_DISCONNECTED.equals(action)) {
+            readout.reset();
             pending = false;
             main.removeCallbacks(showPending);
             plugged = false;
@@ -127,12 +141,9 @@ final class ScreenCharge extends BroadcastReceiver {
             return;
         }
         if (Intent.ACTION_BATTERY_CHANGED.equals(action)) {
-            int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL,-1);
-            int maximum = intent.getIntExtra(BatteryManager.EXTRA_SCALE,0);
-            int current = intent.getIntExtra("max_charging_current",0);
-            int voltage = intent.getIntExtra("max_charging_voltage",0);
-            chargingLimitWatts = current > 0 && voltage > 0 ? (int)Math.round(current*(double)voltage/1e12) : 0;
-            if (level >= 0 && maximum > 0) broadcastLevel = Math.round(level*100f/maximum);
+            broadcastLevel=ChargeReadout.level(intent,broadcastLevel);
+            readout.battery(context,intent);
+            updateLabel();
         }
         boolean connected = Intent.ACTION_POWER_CONNECTED.equals(action)
                 || intent.getIntExtra(BatteryManager.EXTRA_PLUGGED,0) != 0;
@@ -208,15 +219,11 @@ final class ScreenCharge extends BroadcastReceiver {
         wave.setProgress(percent);
         layer.addView(wave,new FrameLayout.LayoutParams(-1,-1));
         TextView label = new TextView(window);
-        label.setText(glass ? percent+"%\n"+(percent==100?"充电完成":chargingLimitWatts > 0
-                ? "最高 "+chargingLimitWatts+" W" : "充电中") : percent+"%  ·  充电中");
-        if(glass){
-            android.text.SpannableString text=new android.text.SpannableString(label.getText());
-            text.setSpan(new android.text.style.RelativeSizeSpan(.43f),text.toString().indexOf('\n')+1,text.length(),33);
-            label.setText(text);
-        }
+        currentLabel=label;
+        currentGlass=glass;
+        label.setText(glass?readout.label(percent):percent+"%");
         label.setTextSize(glass?56:32);
-        label.setTextColor(0xfff1faff);
+        label.setTextColor(0xffffffff);
         label.setShadowLayer(10,0,2,0xbd152739);
         label.setGravity(Gravity.CENTER);
         FrameLayout.LayoutParams labelParams = new FrameLayout.LayoutParams(-1,-1);
@@ -232,6 +239,7 @@ final class ScreenCharge extends BroadcastReceiver {
         try {
             windows.addView(layer,params);
         } catch (RuntimeException failure) {
+            currentLabel=null;
             layer = null;
             wave = null;
             throw failure;
@@ -242,6 +250,7 @@ final class ScreenCharge extends BroadcastReceiver {
     }
 
     private void dismiss() {
+        currentLabel=null;
         main.removeCallbacks(opaqueDismiss);
         FrameLayout old = layer;
         layer = null;

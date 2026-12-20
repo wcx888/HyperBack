@@ -104,12 +104,12 @@ fun DragShareSettingsApp(context: Context, openGestures: Boolean = false, closeE
             ThemeController(if (dark) ColorSchemeMode.Dark else ColorSchemeMode.Light)
         } else {
             ThemeController(ColorSchemeMode.Light, lightColorScheme(
-                background = Color(0xffeaf7fc),
-                onBackground = Color(0xff203747),
-                surface = Color(0xffeaf7fc),
-                surfaceContainer = Color(0xffe7f4fc),
-                onSurfaceContainer = Color(0xff203747),
-                primary = Color(0xff167abd),
+                background = Color(0xfff6f6f8),
+                onBackground = Color(0xff161619),
+                surface = Color(0xfff6f6f8),
+                surfaceContainer = Color(0xffffffff),
+                onSurfaceContainer = Color(0xff161619),
+                primary = Color(0xff176af5),
             ))
         }
     }

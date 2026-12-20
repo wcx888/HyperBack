@@ -1,20 +1,11 @@
 package com.leaf.hyperdragshare.codex
 
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -63,25 +54,8 @@ internal fun GestureCard(modifier: Modifier, content: @Composable ColumnScope.()
         Card(modifier) { content() }
         return
     }
-    Card(modifier.drawWithCache {
-        val r = minOf(26.dp.toPx(), size.minDimension / 2)
-        val body = Brush.verticalGradient(listOf(Color(0x3ef5fcff),Color(0x15e1f5ff),Color(0x24b9dfef)))
-        val rim = Brush.linearGradient(listOf(Color(0xcdffffff),Color(0x36ffffff),Color(0x8779e5ff)))
-        val bevel = Brush.verticalGradient(listOf(Color(0x24ffffff),Color.Transparent,Color(0x152986b9)))
-        val shoulder = minOf(5.dp.toPx(), r / 2)
-        val line = 1.dp.toPx()
-        onDrawBehind {
-            if (r > line) {
-                drawRoundRect(body, cornerRadius=CornerRadius(r))
-                drawRoundRect(bevel, Offset(shoulder/2,shoulder/2),
-                    Size(size.width-shoulder,size.height-shoulder),CornerRadius(r-shoulder/2),style=Stroke(shoulder))
-                drawRoundRect(rim,Offset(line/2,line/2),Size(size.width-line,size.height-line),
-                    CornerRadius(r-line/2),style=Stroke(line))
-            }
-        }
-    },cornerRadius = 26.dp, colors = CardDefaults.defaultColors(color = Color.Transparent)) { content() }
+    Card(modifier, cornerRadius = 21.dp, colors = CardDefaults.defaultColors(color = Color.White)) { content() }
 }
-
 
 @Composable
 internal fun gestureTopBarColor(): Color = if (LocalHyperBackGestureStyle.current) Color.Transparent

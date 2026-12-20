@@ -70,9 +70,9 @@ import java.math.BigDecimal
 import kotlin.math.roundToInt
 
 internal object GlassDialogs {
-    private val heading = TextStyle(Color(0xFF16334E), 22.sp, fontWeight = FontWeight.SemiBold)
-    private val body = TextStyle(color = Color(0xFF304F68), fontSize = 16.sp, lineHeight = 24.sp)
-    private val accent = Color(0xFF0C68AB)
+    private val heading = TextStyle(Color(0xFF19191C), 22.sp, fontWeight = FontWeight.SemiBold)
+    private val body = TextStyle(color = Color(0xFF54545B), fontSize = 16.sp, lineHeight = 24.sp)
+    private val accent = Color(0xFF176AF5)
     private val sliderNumber = Regex("""-?(?:\d+(?:\.\d*)?|\.\d+)""")
 
     @JvmStatic fun addTiles(activity: SettingsActivity, names: Array<String>, icons: IntArray, selected: IntConsumer) =

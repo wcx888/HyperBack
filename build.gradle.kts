@@ -15,8 +15,8 @@ android {
         applicationId = "dev.hyperback.gestures"
         minSdk = 31
         targetSdk = 32
-        versionCode = 152
-        versionName = "5.0.1"
+        versionCode = 157
+        versionName = "5.0.6"
     }
 
     sourceSets["main"].apply {

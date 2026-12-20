@@ -260,7 +260,12 @@ private fun GestureSettingsModulePage(
     GestureSheet {
         Scaffold(containerColor = if (embedded) Color.Transparent else MiuixTheme.colorScheme.background,
             topBar = {
-            TopAppBar(title = if (category == null) SettingModule.GESTURES.title else category.title,
+            if (embedded) {
+                Text(category?.title ?: SettingModule.GESTURES.title,
+                    modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(start=20.dp, end=20.dp, top=20.dp, bottom=12.dp),
+                    fontSize=30.sp, lineHeight=38.sp, color=Color(0xff161619),
+                    fontWeight=androidx.compose.ui.text.font.FontWeight.Medium)
+            } else TopAppBar(title = if (category == null) SettingModule.GESTURES.title else category.title,
                         color = gestureTopBarColor(),
                 largeTitle = if (category == null) SettingModule.GESTURES.title else category.title,
                 scrollBehavior = scrollBehavior,
@@ -275,7 +280,42 @@ private fun GestureSettingsModulePage(
                     contentPadding = PaddingValues(bottom = padding.calculateBottomPadding() + 20.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(categories, key = { it.id }) { item ->
+                    if (embedded) {
+                        val groups = listOf("基础设置" to categories.take(1), "手势操作" to categories.drop(1).take(2),
+                            "启动与显示" to categories.drop(3))
+                        groups.forEach { (heading, links) ->
+                            if (links.isNotEmpty()) item(key=heading) {
+                                Column(Modifier.fillMaxWidth().padding(horizontal=20.dp)) {
+                                    Text(heading, Modifier.padding(start=12.dp, top=12.dp, bottom=8.dp),
+                                        fontSize=14.sp, color=Color(0xff717179))
+                                    GestureCard(Modifier.fillMaxWidth().padding(vertical=1.dp)) {
+                                        Column(Modifier.padding(4.dp)) {
+                                            links.forEach { link ->
+                                                Row(Modifier.fillMaxWidth().clickable { onGestureOpen(link.id) }
+                                                    .heightIn(min=62.dp).padding(horizontal=16.dp, vertical=8.dp),
+                                                    verticalAlignment=Alignment.CenterVertically) {
+                                                    Column(Modifier.weight(1f)) {
+                                                        Text(link.title, fontSize=16.sp, color=Color(0xff161619),
+                                                            fontWeight=androidx.compose.ui.text.font.FontWeight.Medium)
+                                                        Text(link.summary, Modifier.padding(top=2.dp), fontSize=14.sp,
+                                                            lineHeight=20.sp, color=Color(0xff787880))
+                                                    }
+                                                    androidx.compose.foundation.Canvas(Modifier.size(18.dp)) {
+                                                        val path=androidx.compose.ui.graphics.Path().apply {
+                                                            moveTo(size.width*.36f,size.height*.22f)
+                                                            lineTo(size.width*.64f,size.height*.5f)
+                                                            lineTo(size.width*.36f,size.height*.78f)
+                                                        }
+                                                        drawPath(path,Color(0xffa2a2aa),style=androidx.compose.ui.graphics.drawscope.Stroke(1.6.dp.toPx()))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else items(categories, key = { it.id }) { item ->
                         GestureCard(Modifier.padding(horizontal = 12.dp)) {
                             SettingsNavigationPreference(
                                 item.title,
@@ -335,18 +375,18 @@ private fun GestureSettingsModulePage(
                             }
                             if (group !in collapsedGroups) {
                                 items(rows, key = { it.id }) { entry ->
-                                    GestureCard(Modifier.padding(horizontal = 12.dp, vertical = 2.dp)) {
+                                    GestureCard(Modifier.padding(horizontal = if (embedded) 20.dp else 12.dp, vertical = if (embedded) 5.dp else 2.dp)) {
                                         Column(Modifier.background(if (highlighted == entry.id)
                                             MiuixTheme.colorScheme.primary.copy(alpha = .14f)
                                             else if (embedded) Color.Transparent else MiuixTheme.colorScheme.surfaceContainer)) {
                                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                                Icon(entry.icon, contentDescription = null,
+                                                if (!embedded) Icon(entry.icon, contentDescription = null,
                                                     tint = MiuixTheme.colorScheme.onSurfaceVariantActions.copy(alpha = if (entry.enabled) 1f else .4f),
                                                     modifier = Modifier.padding(start = 16.dp).size(22.dp))
                                                 Box(Modifier.weight(1f)) { entry.content(entry.enabled) }
                                             }
                                             if (!entry.enabled && entry.prerequisite != null) Text(entry.prerequisite,
-                                                modifier = Modifier.padding(start = 54.dp, end = 16.dp, bottom = 12.dp),
+                                                modifier = Modifier.padding(start = if (embedded) 16.dp else 54.dp, end = 16.dp, bottom = 12.dp),
                                                 fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                                         }
                                     }

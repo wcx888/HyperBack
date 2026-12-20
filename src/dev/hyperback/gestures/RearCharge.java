@@ -15,8 +15,7 @@ final class RearCharge extends View {
     static final String ENABLED = "rear_charge_animation", KEEP = "rear_charge_keep";
     static final String STYLE = "rear_charge_style", AMBIENT = "rear_charge_ambient";
     private static final int BATTERY = 1, REAR_DISPLAY = 1;
-    private static final String QUICK_CHARGE = "miui.intent.action.ACTION_QUICK_CHARGE_TYPE";
-    private static final String MAX_POWER = "miui.intent.extra.POWER_MAX";
+    private ChargeReadout readout=new ChargeReadout();
 
     private static WeakReference<RearCharge> current = new WeakReference<>(null);
     private static boolean dreaming;
@@ -32,11 +31,9 @@ final class RearCharge extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final GlassV3 v3 = new GlassV3();
     private boolean enabled, keep, staticOnDoze, plugged, live, ambient;
-    private int level, style, watts;
+    private int level, style;
     private boolean batteryReceiverRegistered, powerReceiverRegistered, monitoringScene;
     private long start;
-    private long finishAt;
-    private float frozenTime=.9f;
     private final Runnable expire = this::refresh;
     private final Runnable nextFrame = new Runnable(){
         @Override public void run(){
@@ -114,13 +111,12 @@ final class RearCharge extends View {
         }
     }
 
-    boolean expandedPreview;
     static View preview(Context context,int style,int level) {
         RearCharge demo = new RearCharge(context,null,null);
         demo.style = style;
         if(style!=BATTERY) AlphaFlow.warmUp(context);
         demo.level = level;
-        demo.watts = 90;
+        demo.readout = ChargeReadout.demo();
         demo.live = true;
         demo.start = SystemClock.uptimeMillis();
         demo.setVisibility(VISIBLE);
@@ -191,7 +187,7 @@ final class RearCharge extends View {
         batteryReceiverRegistered = true;
         if (snapshot != null) readBattery(snapshot);
         try {
-            Intent power = context.registerReceiver(chargingPower,new IntentFilter(QUICK_CHARGE),
+            Intent power = context.registerReceiver(chargingPower,new IntentFilter(ChargeReadout.ACTION),
                     null,handler,Context.RECEIVER_NOT_EXPORTED);
             powerReceiverRegistered = true;
             if (power != null) readChargingPower(power);
@@ -210,7 +206,7 @@ final class RearCharge extends View {
             powerReceiverRegistered = false;
         }
         plugged = false;
-        watts = 0;
+        readout.reset();
     }
 
     private void monitorScene(boolean needed) {
@@ -263,18 +259,11 @@ final class RearCharge extends View {
     private void readBattery(Intent state) {
         if (!enabled || !batteryReceiverRegistered) return;
         boolean nowPlugged = state.getIntExtra(BatteryManager.EXTRA_PLUGGED,0) != 0;
-        int scale = state.getIntExtra(BatteryManager.EXTRA_SCALE,100);
-        int next = Math.max(0,Math.min(100,100*state.getIntExtra(BatteryManager.EXTRA_LEVEL,0)/Math.max(1,scale)));
-        if (next == level && nowPlugged == plugged) return;
-        if(nowPlugged && next==100 && level==99 && live && !ambient && isShown()){
-            finishAt=SystemClock.uptimeMillis()+850;
-            frozenTime=(finishAt-start)*.001f;
-        } else {
-            finishAt=0;
-            frozenTime=.9f;
-        }
+        int next=ChargeReadout.level(state,level);
+        readout.battery(getContext(),state);
+        if (next == level && nowPlugged == plugged) { invalidate(); return; }
         plugged = nowPlugged;
-        if (!plugged) watts = 0;
+
         level = next;
         monitorScene(plugged);
         refresh();
@@ -283,16 +272,9 @@ final class RearCharge extends View {
 
     private void readChargingPower(Intent status) {
         if (!enabled || !powerReceiverRegistered) return;
-        int next = status.getIntExtra(MAX_POWER,0);
-        if (!plugged || next < 1) next = 0;
-        if (watts == next) return;
-        watts = next;
+        readout.power(getContext(),status);
         updateFrame();
-    }
-
-    private String chargingLabel() {
-        if (level == 100) return "充电完成";
-        return watts > 0 ? watts+"W MAX" : "充电中";
+        invalidate();
     }
 
     private void refresh() {
@@ -306,8 +288,6 @@ final class RearCharge extends View {
         long now = SystemClock.uptimeMillis();
         if (nextLive && !live) {
             start = now;
-            finishAt=0;
-            frozenTime=.9f;
             handler.postDelayed(expire,5000);
         } else if (!nextLive && live) {
             handler.removeCallbacks(expire);
@@ -350,31 +330,28 @@ final class RearCharge extends View {
         float fraction = level/100f;
 
         boolean motion=android.animation.ValueAnimator.areAnimatorsEnabled();
-        boolean full=level==100 && start+elapsed>=finishAt;
-        float seconds = ambient || !motion ? .9f : full ? frozenTime : elapsed/1000f;
-        float center = width*(style==BATTERY?.84f:.67f);
+        float seconds = ambient || !motion ? .9f : elapsed/1000f;
+        float center = width*(style==BATTERY?.798f:.67f);
         v3.draw(getContext(),canvas,width,height,style==BATTERY?2:1,level,fraction,seconds,
-                ambient || full || !motion,ambient);
+                ambient || !motion,ambient);
         paint.setColor(ambient ? 0xffbfcbd1 : Color.WHITE);
         if (style == BATTERY) paint.setShadowLayer(height*.012f,0,height*.005f,0x9900080d);
         paint.setFakeBoldText(style == BATTERY);
-        paint.setTextSize(height*(style == BATTERY ? .19f : .23f));
+        paint.setTextSize(height*(style == BATTERY ? .217f : .23f));
         float available=width*(style==BATTERY?.231f:.54f);
-        if(paint.measureText("100%")>available)paint.setTextSize(paint.getTextSize()*available/paint.measureText("100%"));
-        canvas.drawText(level+"%",center,height*.54f,paint);
+        float numberWidth=style==BATTERY ? width*.264f : available;
+        if(paint.measureText("100%")>numberWidth)paint.setTextSize(paint.getTextSize()*numberWidth/paint.measureText("100%"));
+        canvas.drawText(level+"%",center,height*(style==BATTERY?.515f:.54f),paint);
         paint.setFakeBoldText(false);
-        if (watts > 0 && level < 100) {
-            paint.setColor(ambient ? 0xff99801f : 0xffffcc00);
-        } else {
-            paint.setColor(ambient ? 0xff89979d : 0xffedf7fa);
-        }
+        paint.setColor(readout.color);
+        if(ambient)paint.setAlpha(paint.getAlpha()*3/4);
         paint.setTextSize(height*(style == BATTERY ? .068f : .067f));
-        String subtitle=chargingLabel();
+        String subtitle=readout.text;
         float span=paint.measureText(subtitle);
         if(span>available)paint.setTextSize(paint.getTextSize()*available/span);
-        canvas.drawText(subtitle,center,height*(style==BATTERY?.655f:.67f),paint);
+        canvas.drawText(subtitle,center,height*(style==BATTERY?.635f:.67f),paint);
         paint.clearShadowLayer();
-        if (motion && live && !ambient && !full && (home != null || (isShown() && getWindowVisibility()==VISIBLE && (expandedPreview || elapsed < 4200)))) {
+        if (motion && live && !ambient && isShown() && getWindowVisibility()==VISIBLE) {
             removeCallbacks(nextFrame);
             // Vsync rather than millisecond timers. Skip alternate pulses at 120 Hz.
             Display display=getDisplay();

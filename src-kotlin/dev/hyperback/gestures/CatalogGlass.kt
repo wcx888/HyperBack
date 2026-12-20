@@ -54,7 +54,7 @@ import java.util.function.Consumer
 import java.util.function.IntConsumer
 
 internal object CatalogGlass {
-    private val ink = Color(0xFF183C59)
+    private val ink = Color(0xFF232327)
 
     class Tabs(context: Context, private val floating: Boolean) : android.widget.FrameLayout(context) {
         internal val selection = mutableIntStateOf(0)
@@ -124,7 +124,7 @@ internal object CatalogGlass {
                                 },
                                 modifier = Modifier.semantics { selected = selection() == index }
                             ) {
-                                val foreground = if (navigation && selection() == index) Color(0xFF087ECC) else ink
+                                val foreground = if (navigation && selection() == index) Color(0xFF176AF5) else ink
                                 if (navigation) TabIcon(index, foreground)
                                 BasicText(label, style = TextStyle(
                                     color = foreground, fontSize = if (navigation) 12.sp else 15.sp

@@ -170,6 +170,7 @@ public final class Config extends ContentProvider {
         Bundle result = new Bundle();
         SharedPreferences prefs = preferences(getContext());
         boolean safe = prefs.getBoolean("safe_mode",false);
+        result.putBoolean("mback_haptic",!safe && prefs.getBoolean("tap",true) && prefs.getBoolean("mback_haptic",false));
         result.putBoolean("tap",!safe && prefs.getBoolean("tap",true));
         result.putBoolean(CrossAppFreeform.ENABLED,
                 !prefs.getBoolean("safe_mode",false) && prefs.getBoolean(CrossAppFreeform.ENABLED,false));

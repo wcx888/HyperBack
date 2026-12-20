@@ -130,10 +130,10 @@ public class WaveView extends View {
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         if(glass){
-            boolean still=mWaveAnimatorSet==null || (mProgress==100 && mWaveYPercent>=1f);
+            boolean still=mWaveAnimatorSet==null;
             v3.draw(getContext(),canvas,getWidth(),getHeight(),0,mProgress,
                 mProgress*.01f*(still?1f:Math.max(0,mWaveYPercent)),
-                still?(mProgress==100?2f:.9f):(android.os.SystemClock.uptimeMillis()-glassStart)*.001f,still,false);
+                still?.9f:(android.os.SystemClock.uptimeMillis()-glassStart)*.001f,still,false);
             return;
         }
         int waveY;
@@ -213,12 +213,14 @@ public class WaveView extends View {
                 super.onAttachedToWindow();
                 if (ValueAnimator.areAnimatorsEnabled()) {
                     startAnim();
-                    postDelayed(finish,4200);
+                    if (!glass) postDelayed(finish,4200);
                 } else freezeSample();
             }
             @Override protected void onWindowVisibilityChanged(int visibility) {
                 super.onWindowVisibilityChanged(visibility);
-                if (visibility != VISIBLE && isAttachedToWindow()) {
+                if (visibility == VISIBLE && glass && isAttachedToWindow() && ValueAnimator.areAnimatorsEnabled()) {
+                    startAnim();
+                } else if (visibility != VISIBLE && isAttachedToWindow()) {
                     removeCallbacks(finish);
                     freezeSample();
                 }
@@ -251,17 +253,14 @@ public class WaveView extends View {
         if(glass){
             if(!ValueAnimator.areAnimatorsEnabled()){freezeSample();return;}
             mWaveAnimatorSet=new AnimatorSet();
-            if(mProgress==100)mWaveAnimatorSet.play(waterAnimator);
-            else {
-                ValueAnimator tick=ValueAnimator.ofFloat(0f,1f);
-                tick.setDuration(1000);
-                tick.setRepeatCount(ValueAnimator.INFINITE);
-                tick.addUpdateListener(animator -> {
-                    if(mProgress==100){ freezeSample();return; }
-                    if(isShown() && getWindowVisibility()==VISIBLE)invalidate();
-                });
-                mWaveAnimatorSet.playSequentially(waterAnimator,tick);
-            }
+            // Full charge settles the waterline only. Keep the optical clock running.
+            ValueAnimator tick=ValueAnimator.ofFloat(0f,1f);
+            tick.setDuration(1000);
+            tick.setRepeatCount(ValueAnimator.INFINITE);
+            tick.addUpdateListener(animator -> {
+                if(isShown() && getWindowVisibility()==VISIBLE)invalidate();
+            });
+            mWaveAnimatorSet.playSequentially(waterAnimator,tick);
             mWaveAnimatorSet.start();
             return;
         }

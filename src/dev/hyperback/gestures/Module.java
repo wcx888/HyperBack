@@ -31,6 +31,7 @@ public final class Module extends io.github.libxposed.api.XposedModule {
     private volatile Object inputManagerService;
     private java.lang.reflect.Field installedInputFilter;
     private boolean reportedPointerFallback;
+    private volatile boolean mbackHaptic;
     private final PointerTap pointerTap = new PointerTap();
     private volatile MotionEvent down;
     private int downFlags, zone, pendingZone, pendingKey;
@@ -343,6 +344,7 @@ public final class Module extends io.github.libxposed.api.XposedModule {
                     Settings.Global.getInt(context.getContentResolver(), "force_fsg_nav_bar",
                             Settings.Secure.getInt(context.getContentResolver(), "navigation_mode", 0) == 2 ? 1 : 0) != 1) { deactivate(); return; }
             if (!result.getBoolean("tap") && !result.getBoolean("cornerRegions")) { deactivate(); return; }
+            mbackHaptic = result.getBoolean("mback_haptic");
             float scale = cornerSide == 0 ? 1f : cornerScale;
             float center = size.x * (cornerSide == 1 ? scale*.5f : cornerSide == 2 ? 1-scale*.5f : .5f);
             Region bottom = new Region(center,55*density*scale,size.y-16*density*scale,size.y,
@@ -547,7 +549,7 @@ public final class Module extends io.github.libxposed.api.XposedModule {
         if (recording && (action == MotionEvent.ACTION_POINTER_DOWN || moved(event))) endRecording(false);
         if (action == MotionEvent.ACTION_UP) {
             endRecording(!moved(event));
-            if (swiped && event.getPointerCount()==1) dispatch(swipeKey);
+            if (swiped && event.getPointerCount()==1) dispatch(swipeKey,false);
             else if (!held && region != null) {
                 if (event.getEventTime()-down.getDownTime()>=ViewConfiguration.getLongPressTimeout()) {
                     complete(holdKey,event,null);
@@ -671,7 +673,7 @@ public final class Module extends io.github.libxposed.api.XposedModule {
             if (holdKey == Bindings.PTT) {
                 recording = true;
                 long id = down.getDownTime();
-                worker.post(() -> voice.begin(context,worker,id));
+                worker.post(() -> { mbackTick(); voice.begin(context,worker,id); });
                 return;
             }
             dispatch(holdKey);
@@ -698,18 +700,31 @@ public final class Module extends io.github.libxposed.api.XposedModule {
         }
         worker.removeCallbacks(singleTap);
     }
-    private void dispatch(int code) {
-        if (code != 0 && code != Bindings.PTT) worker.post(() -> sendKey(code));
+    private void dispatch(int code) { dispatch(code,true); }
+    private void dispatch(int code,boolean mback) {
+        if (code == 0 || code == Bindings.SYSTEM || code == Bindings.PTT) return;
+        worker.post(() -> { if (region != null) performAction(code,mback); });
     }
     private void sendKey(int code) {
-        if (region != null) performAction(code);
+        if (region != null) performAction(code,true);
+    }
+    private void mbackTick() {
+        if (!mbackHaptic) return;
+        try {
+            android.os.Vibrator v = android.os.Build.VERSION.SDK_INT >= 31
+                    ? context.getSystemService(android.os.VibratorManager.class).getDefaultVibrator()
+                    : context.getSystemService(android.os.Vibrator.class);
+            if (v != null) v.vibrate(android.os.VibrationEffect.createPredefined(android.os.VibrationEffect.EFFECT_TICK));
+        } catch (RuntimeException e) { Firmware.log("mBack haptic: "+e); }
     }
 
-    private void performAction(int code) {
+    private void performAction(int code) { performAction(code,false); }
+    private void performAction(int code,boolean mback) {
         try {
             if (code <= -100 && code >= -100-(3*Bindings.COUNT-1)) {
                 int slot = -100-code;
                 if (apps == null || apps[slot].isEmpty()) return;
+                if (mback) mbackTick();
                 if (configuredKeys[slot] != Bindings.APP) {
                     launchShortcut(configuredKeys[slot],apps[slot]);
                     return;
@@ -718,6 +733,7 @@ public final class Module extends io.github.libxposed.api.XposedModule {
                 if (launch != null) context.startActivity(launch.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
                 return;
             }
+            if (mback) mbackTick();
             if (code >= Bindings.ALIPAY_SCAN && code <= Bindings.WECHAT_PAY) {
                 launchShortcut(code,"");
                 return;
@@ -728,7 +744,7 @@ public final class Module extends io.github.libxposed.api.XposedModule {
                 return;
             }
             if (code == Bindings.LOCK) {
-                try {
+                if (!mback) try {
                     android.os.Vibrator vibrator = context.getSystemService(android.os.VibratorManager.class).getDefaultVibrator();
                     vibrator.vibrate(android.os.VibrationEffect.createPredefined(android.os.VibrationEffect.EFFECT_CLICK),
                             android.os.VibrationAttributes.createForUsage(android.os.VibrationAttributes.USAGE_TOUCH));

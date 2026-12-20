@@ -17,7 +17,7 @@ $platform = Join-Path $Sdk 'platforms/android-36/android.jar'
 $tools = Join-Path $Sdk 'build-tools/37.0.0'
 $build = Join-Path $PSScriptRoot 'build'
 $stubs = Join-Path $build 'stubs'
-$apk = Join-Path $build 'HyperBack-5.0.1.apk'
+$apk = Join-Path $build 'HyperBack-5.0.6.apk'
 New-Item -ItemType Directory -Force $build,$stubs | Out-Null
 if (!(Test-Path -LiteralPath $XposedApi)) {
     Invoke-Checked 'curl.exe' @('-fLsS','https://repo.maven.apache.org/maven2/io/github/libxposed/api/102.0.0/api-102.0.0.aar','-o',$XposedApi)

@@ -30,8 +30,8 @@ import com.leaf.hyperdragshare.codex.GestureControls
 import kotlin.math.roundToInt
 
 internal class GestureGlassControls(private val activity: SettingsActivity) : GestureControls {
-    private val ink = Color(0xff183c59)
-    private val secondary = Color(0xff496783)
+    private val ink = Color(0xff161619)
+    private val secondary = Color(0xff787880)
     private val backdrop = CatalogGlass.SettingsBackdrop(activity, false)
 
     @Composable
