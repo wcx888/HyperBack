@@ -161,6 +161,8 @@ final class RearFlip implements SensorEventListener {
     }
 
     private void start(Application application) {
+        try { com.backpad.pad.BackPadHook.register(application); }
+        catch(RuntimeException e){ Firmware.log("BackPad diagnostic unavailable: "+e); }
         if (app != null) return;
         app = application;
         sensors = app.getSystemService(SensorManager.class);

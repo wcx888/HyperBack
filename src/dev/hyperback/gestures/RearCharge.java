@@ -28,6 +28,14 @@ final class RearCharge extends View {
     private final PowerManager.WakeLock drawLock;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final DisplayManager displays;
+    private final Typeface numberFace=Typeface.create("sans-serif-medium",Typeface.NORMAL);
+    private final Typeface powerFace;
+    private static Typeface powerTypeface(Context context,Typeface fallback){
+        try{
+            Context ui=context.createPackageContext("com.android.systemui",0);
+            return Typeface.createFromAsset(ui.getAssets(),"fonts/Flynnsans-charge.otf");
+        }catch(Exception | LinkageError missing){return fallback;}
+    }
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final GlassV3 v3 = new GlassV3();
     private boolean enabled, keep, staticOnDoze, plugged, live, ambient;
@@ -154,7 +162,8 @@ final class RearCharge extends View {
         setVisibility(INVISIBLE);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         paint.setTextAlign(Paint.Align.CENTER);
-        paint.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        powerFace=powerTypeface(context,numberFace);
+        paint.setTypeface(numberFace);
     }
 
     private static PowerManager.WakeLock rearDrawLock(Context context) {
@@ -343,6 +352,10 @@ final class RearCharge extends View {
         if(paint.measureText("100%")>numberWidth)paint.setTextSize(paint.getTextSize()*numberWidth/paint.measureText("100%"));
         canvas.drawText(level+"%",center,height*(style==BATTERY?.515f:.54f),paint);
         paint.setFakeBoldText(false);
+        paint.clearShadowLayer();
+        if(readout.text.endsWith("W MAX") || readout.text.endsWith("W"))paint.setTypeface(powerFace);
+        if(!ambient && fraction>(style==BATTERY?.70f:.26f))
+            paint.setShadowLayer(height*.0045f,0,height*.0025f,0x5900080d);
         paint.setColor(readout.color);
         if(ambient)paint.setAlpha(paint.getAlpha()*3/4);
         paint.setTextSize(height*(style == BATTERY ? .068f : .067f));
@@ -351,6 +364,7 @@ final class RearCharge extends View {
         if(span>available)paint.setTextSize(paint.getTextSize()*available/span);
         canvas.drawText(subtitle,center,height*(style==BATTERY?.635f:.67f),paint);
         paint.clearShadowLayer();
+        paint.setTypeface(numberFace);
         if (motion && live && !ambient && isShown() && getWindowVisibility()==VISIBLE) {
             removeCallbacks(nextFrame);
             // Vsync rather than millisecond timers. Skip alternate pulses at 120 Hz.

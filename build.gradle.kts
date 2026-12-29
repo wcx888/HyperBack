@@ -15,8 +15,8 @@ android {
         applicationId = "dev.hyperback.gestures"
         minSdk = 31
         targetSdk = 32
-        versionCode = 157
-        versionName = "5.0.6"
+        versionCode = 164
+        versionName = "5.0.13"
     }
 
     sourceSets["main"].apply {
@@ -42,6 +42,10 @@ android {
         }
     }
     packaging.dex.useLegacyPackaging = true
+    // BackPad starts the mapper as a process, so it needs a real executable path.
+    // Keep libraries directly loadable from the APK by the module class loader too.
+    packaging.jniLibs.useLegacyPackaging = true
+    androidResources.noCompress += "so"
     buildFeatures.compose = true
     // This LSPosed module is distributed outside Google Play and retains its target behavior.
     lint.disable += "ExpiredTargetSdkVersion"

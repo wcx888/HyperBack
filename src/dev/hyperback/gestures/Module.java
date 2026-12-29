@@ -159,12 +159,16 @@ public final class Module extends io.github.libxposed.api.XposedModule {
         }
     }
 
+    private final ProtectionModule protection=new ProtectionModule(this);
+    private final CastScreenKeep castScreenKeep = new CastScreenKeep();
     private volatile boolean crossAppFreeform;
     private volatile boolean centerNativeFreeform = true;
 
     @Override public void onSystemServerStarting(SystemServerStartingParam info) {
         if (!paused) {
             try { DockBridge.install(this,info.getClassLoader(),startup,"android"); } catch (RuntimeException | LinkageError e) { Firmware.log("Dock WMS "+e); }
+            protection.install(info.getClassLoader());
+            castScreenKeep.install(this,info.getClassLoader());
             try { CaptureOptions.install(this,info.getClassLoader(),startup); }
             catch (RuntimeException | LinkageError error) { Firmware.log("Capture options: "+error); }
         }
@@ -308,6 +312,8 @@ public final class Module extends io.github.libxposed.api.XposedModule {
         worker.removeCallbacks(retryRefresh);
         try {
             android.os.Bundle result = context.getContentResolver().call(Config.URI, "read", null, null);
+            protection.configure(paused?null:result);
+            castScreenKeep.configure(context,!paused && result != null && result.getBoolean(CastScreenKeep.ENABLED));
             crossAppFreeform = result != null && result.getBoolean(CrossAppFreeform.ENABLED);
             centerNativeFreeform = result != null && result.getBoolean(
                     com.leaf.hyperdragshare.gestures.xposed.CenteredFreeformOptions.ENABLED);

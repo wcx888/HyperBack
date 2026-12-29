@@ -64,10 +64,12 @@ final class ScreenHold {
     }
 
     static ScreenHold install(Module module, ClassLoader loader) {
-        if (!"popsicle".equals(Build.DEVICE) || Build.VERSION.SDK_INT < 34) return null;
+        if (Build.VERSION.SDK_INT < 34) return null;
         try {
             ScreenHold hold = new ScreenHold(loader);
-            Class<?> policy = Firmware.type("com.android.server.policy.MiuiPhoneWindowManager", loader);
+            Class<?> policy;
+            try { policy = Firmware.type("com.android.server.policy.MiuiPhoneWindowManager", loader); }
+            catch (RuntimeException | LinkageError missing) { policy = Firmware.type("com.android.server.policy.PhoneWindowManager", loader); }
             module.hook(Firmware.method(policy, "interceptKeyBeforeQueueing", KeyEvent.class, int.class))
                     .intercept(chain -> hold.handlePower((KeyEvent) chain.getArg(0)) ? 0 : chain.proceed());
             return hold;

@@ -1,0 +1,8 @@
+<resources>
+    <style name="MappingDialog" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#1765DA</item>
+        <item name="android:windowBackground">@drawable/pad_dialog</item>
+        <item name="android:windowMinWidthMinor">90%</item>
+        <item name="android:windowMinWidthMajor">55%</item>
+    </style>
+</resources>

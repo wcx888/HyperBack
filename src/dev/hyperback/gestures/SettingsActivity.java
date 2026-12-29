@@ -122,8 +122,8 @@ public final class SettingsActivity extends ComponentActivity {
     private Toast changeToast;
     private String searchText="";
     private final java.util.concurrent.ExecutorService operations = java.util.concurrent.Executors.newSingleThreadExecutor();
-    private final String[] titles = {"HyperBack","mBack 手势","单手模式","小白条","正面充电动画","装睡模式","设置","关于","重启作用域","安全模式","日志","查看日志","背屏充电动画","超级游戏模式","小窗管理","侧边条","超级背屏 Pro","背屏显示进化","拇指快捷盘","底角触发","手势生效范围","快捷动作","二段蜂巢","手势增强","双排信号","截屏","网速指示器","桌面底栏","最近任务","搜索功能","已开启功能","手势与交互","窗口与游戏","充电与电池","系统桌面","系统界面","系统框架"};
-    private static final int INPUTS=31, WINDOWS=32, ENERGY=33, LAUNCHER=34, UI_GROUP=35, FRAMEWORK=36;
+    private final String[] titles = {"HyperBack","mBack 手势","单手模式","小白条","正面充电动画","装睡模式","设置","关于","重启作用域","安全模式","日志","查看日志","背屏充电动画","超级游戏模式","小窗管理","侧边条","超级背屏 Pro","背屏显示进化","拇指快捷盘","底角触发","手势生效范围","快捷动作","二段蜂巢","手势增强","双排信号","截屏","网速指示器","桌面底栏","最近任务","搜索功能","已开启功能","手势与交互","窗口与游戏","充电与电池","系统桌面","系统界面","系统框架","应用后台保护"};
+    private static final int INPUTS=31, WINDOWS=32, ENERGY=33, LAUNCHER=34, UI_GROUP=35, FRAMEWORK=36, KEEP=37;
 
     private final int[] pageOffsets = new int[titles.length];
 
@@ -135,7 +135,7 @@ public final class SettingsActivity extends ComponentActivity {
         if(route==4||route==REAR_CHARGE)return ENERGY;
         if(route==DOCK||route==RECENTS)return LAUNCHER;
         if(route==SPEED||route==DUAL_MOBILE_SIGNAL)return UI_GROUP;
-        if(route==CAPTURE)return FRAMEWORK;
+        if(route==CAPTURE||route==KEEP)return FRAMEWORK;
         if (route == VIEW_LOG) return LOGS;
         if (route == REAR_DISPLAY) return REAR_SCREEN;
         if (route == THUMB_RANGES && android.os.Build.VERSION.SDK_INT >= 33) return INPUTS;
@@ -437,6 +437,7 @@ public final class SettingsActivity extends ComponentActivity {
         }
         if (page == REAR_SCREEN) {
             link(section(content,"显示"),REAR_DISPLAY,"超智能显示、翻转亮背屏与生效规则");
+            com.backpad.pad.MappingControls.add(this,section(content,"触控"));
             option(section(content,"壁纸操作"),prefs,RearFlip.LOCK_WALLPAPER,"禁用背屏长按换壁纸");
             label(content,"初次设置：在 LSPosed 中勾选「背屏中心」，重启手机。",14);
             return;
@@ -768,7 +769,7 @@ public final class SettingsActivity extends ComponentActivity {
                         int state = getResultCode();
                         toggle.setChecked(state == 1);
                         toggle.setEnabled(state >= 0);
-                        status.setText(state < 0 ? "暂不可用" : state == ChargingSwitch.OTHER ? "当前为自定义充电设置" : "");
+                        status.setText(state < 0 ? (ScreenHold.ACTION.equals(action) ? (android.os.Build.VERSION.SDK_INT<34 ? "需要 Android 14 或更高版本" : "系统服务未响应，请检查系统框架作用域、主用户和系统兼容性") : "暂不可用") : state == ChargingSwitch.OTHER ? "当前为自定义充电设置" : "");
                         status.setVisibility(status.length() == 0 ? View.GONE : View.VISIBLE);
                         if (enabled != null && state < 0) {
                             String detail = getResultData();
@@ -858,7 +859,7 @@ public final class SettingsActivity extends ComponentActivity {
             catch (android.content.pm.PackageManager.NameNotFoundException ignored) {}
             label(card,"版本 "+version,16);
             label(card,"面向澎湃 OS 的 LSPosed 模块，支持 mBack 手势、扇形与蜂巢菜单、等比单手小屏、小窗、游戏、背屏与充电动画，也可自定义截屏、状态栏和系统桌面。",14);
-            label(card,"手势增强基于 MMGG。双排信号、网速、桌面和截屏功能参考 HyperCeiler。玻璃界面使用 Backdrop。搜索和设置布局参考 HyperMax，导航交互参考 LiquidTab。",14);
+            label(card,"应用后台保护合并自 AppKeep 1.2。投屏不熄屏合并自 CastScreenKeep 1.1。手势增强基于 MMGG。双排信号、网速、桌面和截屏功能参考 HyperCeiler。玻璃界面使用 Backdrop。搜索和设置布局参考 HyperMax，导航交互参考 LiquidTab。",14);
         } else if (page == SCOPES) {
             LinearLayout list = section(content,"选择作用域");
             String[] summaries = {"系统框架须重启手机后重新加载","系统界面会短暂消失后恢复","关闭小爱进程，下次调用时重新加载","关闭手机管家，下次进入游戏工具箱时重新加载","重载背屏中心，背屏可能短暂熄灭","关闭系统桌面，下次回到桌面时重新加载"};
@@ -1571,11 +1572,13 @@ public final class SettingsActivity extends ComponentActivity {
             i.add(SIDEBAR,"隐藏侧边栏",Config.sidebarMode(p)!=0);
             i.add(4,"正面充电动画、Alpha",!p.getBoolean("charge_lock_only",false)&&Config.chargeStyle(p)!=0);
             i.add(REAR_CHARGE,"背屏充电、Alpha、拟态电池、息屏静态显示",p.getBoolean(RearCharge.ENABLED,false));
-            i.add(REAR_SCREEN,"禁用背屏长按换壁纸",p.getBoolean(RearFlip.LOCK_WALLPAPER,false));
+            i.add(REAR_SCREEN,"背屏触控映射、王者小地图、摇杆、禁用背屏长按换壁纸",p.getBoolean(RearFlip.LOCK_WALLPAPER,false));
             i.add(REAR_DISPLAY,"超智能显示、翻转亮背屏、勿扰",p.getBoolean(RearDisplayRules.MASTER,false));
             i.add(5,"装睡、定时恢复、双击亮屏",false);
             i.add(ENERGY,"充电与电池、80% 电池保护",false);
             i.add(UI_GROUP,"控制中心、快捷磁贴",false);
+            i.add(KEEP,"防划卡、最近任务清理、增强保活、后台冻结",!protectedPackages(p).isEmpty());
+            i.add(FRAMEWORK,"投屏不熄屏 · 无线投屏时保持亮屏",p.getBoolean(CastScreenKeep.ENABLED,false));
             i.add(FRAMEWORK,"超级开发者、USB 调试",false);
             i.add(LOGS,"导出日志",p.getBoolean("record_logs",false));
             i.add(SAFE,"安全模式",p.getBoolean("safe_mode",false));
@@ -1691,6 +1694,104 @@ public final class SettingsActivity extends ComponentActivity {
         return text;
     }
 
+    private java.util.Set<String> protectedPackages(SharedPreferences prefs){
+        var all=new java.util.HashSet<>(ProtectionModule.apps(prefs,ProtectionModule.TASK));
+        all.addAll(ProtectionModule.apps(prefs,ProtectionModule.LIVE));
+        return all;
+    }
+
+    private void keepPage(LinearLayout content,SharedPreferences prefs){
+        label(content,"防划卡可防止从最近任务划掉或一键清理。增强保活会提高进程优先级、减少后台冻结，可能增加耗电。",14);
+        label(content,"仅本体只保护桌面入口任务和主进程。全部活动包含小程序、独立网页和子进程。请停用独立版 AppKeep。",14);
+        EditText search=new EditText(this);
+        search.setSingleLine();search.setHint("搜索应用名称或包名");search.setTextSize(16);
+        search.setTextColor(0xff161619);search.setHintTextColor(0xff787880);
+        search.setBackground(rounded(0xffffffff,22));search.setPadding(dp(16),0,dp(16),0);
+        var lp=new LinearLayout.LayoutParams(-1,dp(50));lp.topMargin=dp(12);content.addView(search,lp);
+        Button filter=rowAction("正在加载应用…");filter.setEnabled(false);content.addView(filter);
+        LinearLayout list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);content.addView(list);
+        new Thread(()->{
+            var names=new java.util.HashMap<String,String>();
+            var roots=new java.util.HashMap<String,java.util.Set<String>>();
+            try {
+                var pm=getPackageManager();
+                var query=new android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_LAUNCHER);
+                for(var info:pm.queryIntentActivities(query,0)){
+                    String pkg=info.activityInfo.packageName;
+                    var launchers=roots.computeIfAbsent(pkg,k->new java.util.HashSet<>());
+                    launchers.add(info.activityInfo.name);
+                    if(info.activityInfo.targetActivity!=null)launchers.add(info.activityInfo.targetActivity);
+                    if(!pkg.equals(getPackageName()))names.putIfAbsent(pkg,info.loadLabel(pm).toString());
+                }
+            }catch(RuntimeException e){android.util.Log.w("AppKeep","App list unavailable",e);}
+            names.putIfAbsent("com.tencent.mm","微信");
+            var saved=protectedPackages(prefs);
+            for(String pkg:saved)names.putIfAbsent(pkg,"未找到启动入口");
+            var order=new java.util.ArrayList<>(names.keySet());
+            var collator=java.text.Collator.getInstance(java.util.Locale.CHINA);
+            order.sort(java.util.Comparator.comparing((String k)->!saved.contains(k))
+                .thenComparing(k->!k.equals("com.tencent.mm")).thenComparing(names::get,collator));
+            runOnUiThread(()->{
+                if(page!=KEEP || isDestroyed() || currentScroll!=content.getParent())return;
+                class Picker {
+                    boolean only;
+                    int limit=12;
+                    void count(){
+                        filter.setText(only?"返回全部应用":"只看已保护  ·  "+protectedPackages(prefs).size());
+                    }
+                    void draw(){
+                        list.removeAllViews();count();
+                        String q=search.getText().toString().strip().toLowerCase(java.util.Locale.ROOT);
+                        var chosen=protectedPackages(prefs);
+                        int shown=0;
+                        for(String pkg:order){
+                            if(only && !chosen.contains(pkg))continue;
+                            if(!(names.get(pkg)+" "+pkg).toLowerCase(java.util.Locale.ROOT).contains(q))continue;
+                            if(++shown>limit){
+                                Button more=rowAction("加载更多应用");
+                                more.setOnClickListener(v->{limit+=12;draw();});list.addView(more);break;
+                            }
+                            LinearLayout card=section(list,null);
+                            label(card,names.get(pkg),16);
+                            label(card,pkg,14);
+                            String[] modes={"仅本体","全部活动"};
+                            detailRow(card,"保护范围",modes[ProtectionModule.mainOnly(prefs,pkg)?0:1],()->
+                                pick("保护范围 · "+names.get(pkg),modes,ProtectionModule.mainOnly(prefs,pkg)?0:1,idx->{
+                                    saveScope(pkg,idx==0).apply();
+                                    notifySettings();draw();
+                                }));
+                            add(card,pkg,ProtectionModule.TASK,"防划卡");
+                            add(card,pkg,ProtectionModule.LIVE,"增强保活");
+                        }
+                        if(shown==0)label(list,only && q.isEmpty()?"暂无受保护的应用":"未找到匹配的应用",14);
+                    }
+                    SharedPreferences.Editor saveScope(String pkg,boolean main){
+                        var edit=prefs.edit().putBoolean("keep_only_"+pkg,main);
+                        if(roots.containsKey(pkg))edit.putString("keep_root_"+pkg,String.join(",",roots.get(pkg)));
+                        return edit;
+                    }
+                    void add(LinearLayout card,String pkg,String key,String title){
+                        card.addView(CatalogGlass.toggle(SettingsActivity.this,title,ProtectionModule.apps(prefs,key).contains(pkg),on->{
+                            var apps=new java.util.TreeSet<>(ProtectionModule.apps(prefs,key));
+                            if(on)apps.add(pkg);else apps.remove(pkg);
+                            saveScope(pkg,ProtectionModule.mainOnly(prefs,pkg)).putString(key,String.join(",",apps)).apply();
+                            notifySettings();count();
+                            if(only && !protectedPackages(prefs).contains(pkg))list.post(this::draw);
+                        }),new LinearLayout.LayoutParams(-1,-2));
+                    }
+                }
+                Picker picker=new Picker();filter.setEnabled(true);
+                filter.setOnClickListener(v->{picker.only=!picker.only;picker.limit=12;picker.draw();});
+                search.addTextChangedListener(new android.text.TextWatcher(){
+                    public void beforeTextChanged(CharSequence s,int a,int b,int c){}
+                    public void onTextChanged(CharSequence s,int a,int b,int c){}
+                    public void afterTextChanged(android.text.Editable e){picker.limit=12;picker.draw();}
+                });
+                picker.draw();
+            });
+        },"HyperBack-apps").start();
+    }
+
     private void category(LinearLayout content,SharedPreferences prefs){
         String developer=getString(R.string.super_developer_tile),battery="电池保护模式",sleep="装睡模式";
         switch(page){
@@ -1727,13 +1828,19 @@ public final class SettingsActivity extends ComponentActivity {
                 LinearLayout status=section(content,"状态栏");
                 link(status,DUAL_MOBILE_SIGNAL,"双卡信号与流量卡网络制式");
                 link(status,SPEED,"上下行速度、刷新间隔和排版");
-        String[] tileNames = {developer,battery,sleep};
-        Class<?>[] tileServices = {DeveloperTile.class,ChargingTile.Protect.class,ScreenHoldTile.class};
-        int[] tileIcons = {R.drawable.dev_tile,R.drawable.battery_full,R.drawable.screen_hold};
-        detailRow(section(content,null),"添加控制中心磁贴","从控制中心快捷开关这三个功能",
+        String[] tileNames = {developer,battery,sleep,"背屏映射"};
+        Class<?>[] tileServices = {DeveloperTile.class,ChargingTile.Protect.class,ScreenHoldTile.class,com.backpad.pad.MappingTile.class};
+        int[] tileIcons = {R.drawable.dev_tile,R.drawable.battery_full,R.drawable.screen_hold,R.drawable.backpad_tile};
+        detailRow(section(content,null),"添加控制中心磁贴","选择要添加到控制中心的快捷开关",
                 () -> GlassDialogs.addTiles(this,tileNames,tileIcons,i -> requestTile(tileServices[i],tileNames[i],tileIcons[i])));
             }
+            case KEEP -> keepPage(content,prefs);
             case FRAMEWORK -> {
+                int n=protectedPackages(prefs).size();
+                link(section(content,"后台管理"),KEEP,n==0?"防划卡与增强保活":"已保护 "+n+" 个应用");
+                LinearLayout cast=section(content,"投屏");
+                option(cast,prefs,CastScreenKeep.ENABLED,"投屏不熄屏");
+                label(cast,"无线投屏时保持手机亮屏，结束后恢复系统息屏时间。手动锁屏不会被唤醒。",14);
                 link(section(content,"截屏"),CAPTURE,"组合键秒截图与允许截屏");
                 addAdvancedToggle(advancedCard(content),DeveloperSwitch.ACTION,developer,"同步开关开发者选项和 USB 调试。");
             }

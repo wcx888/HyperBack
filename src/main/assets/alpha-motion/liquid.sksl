@@ -3,6 +3,7 @@ uniform float3 dye;
 uniform float time;
 uniform float fillLevel;
 uniform shader optics;
+uniform shader waves;
 
 float spot(float d,float w){
  float q=d/w;
@@ -12,7 +13,7 @@ float2 origin(float n){
  return float2(mod(n,15.)*240.,floor(n/15.)*53.);
 }
 float3 sampleFrame(float2 a,float2 b,float blend,float x,float y){
- float2 p=float2(x,y);
+ float2 p=float2(clamp(x,.5,239.5),y);
  return mix(float3(optics.eval(a+p).rgb),float3(optics.eval(b+p).rgb),blend);
 }
 // Three 48-row strips packed in the RGB channels. Interpolate through the joins.
@@ -23,6 +24,17 @@ float density(float2 a,float2 b,float k,float x,float row){
  float3 raw=sampleFrame(a,b,k,x,5.5+min(v,47.));
  if(v>47.)raw=mix(raw,sampleFrame(a,b,k,x,5.5).gbr,v-47.);
  return ((strip<.5?raw.r:strip<1.5?raw.g:raw.b)*255.-12.)/422.;
+}
+// Unequal travelling packets keep the interference nodes moving.
+float2 crossing(float x,float z,float t){
+ float a=6.2831853*(1.05*x-.20*t+.135*z)+.21*sin(.837758*t+.7*z);
+ float b=6.2831853*(1.48*x+.26666667*t-.24*z)+.32*cos(.418879*t-1.3*z);
+ float c=6.2831853*(2.35*x-.33333333*t-.34*z);
+ float l=.028+.008*cos(.837758*t+.69*z);
+ float r=.021-.007*cos(.837758*t+.69*z);
+ float h=l*sin(a)+r*sin(b)+.005*sin(c)+.0025*sin(a+b);
+ float slope=6.2831853*(1.05*l*cos(a)+1.48*r*cos(b)+.01175*cos(c)+.006325*cos(a+b));
+ return float2(h,slope);
 }
 half4 main(float2 pos){
  float2 uv=pos/size;
@@ -46,16 +58,33 @@ half4 main(float2 pos){
   float3 side=((sampleFrame(a,b,k,x,2.5)+sampleFrame(a,b,k,x,4.5)/255.)/3.-.17)*amp;
   float3 slope=(sampleFrame(a,b,k,x,1.5)-.5)/.756;
   float originalFar=heights.y;
+  float originalNear=heights.x, originalMid=heights.z;
   // Project the near and far waterlines at different depths.
-  float spread=amp*(.044-.014*rear);
+  // Short oblique swells change the local normal independently of the long wave.
+  float crossPhase=17.*uv.x+1.29*time+.68*sin(7.2*uv.x-.77*time);
+  float chop=31.*uv.x-1.72*time+.53*cos(crossPhase);
+  heights.x+=amp*(.006*sin(crossPhase)+.0024*sin(chop));
+  heights.y+=amp*.003*cos(crossPhase-1.7);
+  slope.x+=.095*cos(crossPhase)+.064*cos(chop);
+  slope.y-=.049*sin(crossPhase-1.7);
+  float2 L=crossing(uv.x,0.,time);
+  float2 R=crossing(uv.x,1.,time);
+  float2 M=crossing(uv.x,.52,time);
+  heights=mix(heights,amp*float3(L.x,R.x,M.x),.52);
+  side=mix(side,amp*float3(M.x,crossing(uv.x,.24,time).x,crossing(uv.x,.76,time).x),.52);
+  slope=mix(slope,float3(L.y,R.y,M.y),.52);
+  float spread=amp*(.050-.007*rear);
   heights.x+=spread;
   heights.y-=spread*.68;
   side.y+=spread*.52;
   side.z-=spread*.34;
-  edge=min(side.x,min(heights.x,heights.y));
+  float lipY=min(heights.x,heights.y);
+  float rounding=max(.0001,.013*amp);
+  float joinWeight=max(0.,1.-abs(side.x-lipY)/rounding);
+  edge=min(side.x,lipY)-.25*rounding*joinWeight*joinWeight;
   float f=spot(slope.x-.035,.043),r=spot(slope.y+.055,.037);
   float glare=f*f*f*spot(y-heights.x,.012)+r*r*r*spot(y-heights.y,.012);
-  if(y<edge-.001)return half4(half3(amp*(glare*(mint*.25+white*.08)+mint*.09*spot(y-edge,.006))),1.);
+  if(y<edge-.001)return half4(half3(amp*mint*spot(y-edge,.004)*(.055+.094*glare)),1.);
   float front=spot(y-heights.x,.00118+.00135*f);
   float back=spot(y-heights.y,.00117+.0009*r);
   float spec=spot(y-heights.x,.0034)*f+spot(y-heights.y,.0028)*r;
@@ -72,57 +101,104 @@ half4 main(float2 pos){
   float body=spot(y-heights.x,.023)*(.11+.21*f)+.13*spot(y-heights.y,.016);
   float3 ice=mix(mint,float3(.02,1.,1.),.36*dye.g);
   film=amp*(1.-smoothstep(.15*amp,.245*amp+.01,y))*(
-    ice*(.24*back+.33*contact+.73*rearLip+.045*sheet)
-    +dye*(body+reflection+.42*front+caustic*(.14+.28*focus))
-    +white*(.42*front+.22*back+1.13*spec+.26*contact+.37*reflection+.29*focus*caustic)
+    ice*(.19*back+.25*contact+.73*rearLip+.045*sheet)
+    +dye*(body+reflection+.42*front+caustic*(.08+.24*focus))
+    +white*(.26*front+.13*back+1.03*spec+.14*contact+.37*reflection+.29*focus*caustic)
     +(mint*.22+white*.075)*glare);
   // Narrow reflected and transmitted highlights follow the existing wave normals.
   float facets=spot(slope.x+.12,.061)+.65*spot(slope.y-.11,.054);
-  float reflected=spot(y-heights.x-.006,.0015)*(.19+.64*facets);
+  float reflected=spot(y-heights.x-.006,.0012+.24/unit)*(.045+.55*facets);
   float transmitted=spot(y-inner-.007,.002)*(.09+.53*fold*focus);
   film+=amp*(1.-smoothstep(.15*amp,.245*amp+.01,y))*
         (white*(reflected+transmitted)+ice*.17*facets*spot(y-inner,.019));
-  heights.y=originalFar;
+  // Concentrate glints where the refracted front and rear faces intersect.
+  float pinch=spot(span,.026)*focus;
+  float rim=spot(y-heights.x,.0017+ .56/unit);
+  float transmission=spot(y-middle,.012+.52*span);
+  film+=amp*(white*(.25*f*f+.49*pinch+.17*facets)*rim+ice*(.075+.076*facets)*transmission*(.38+fold));
+  // Perspective across the narrow visible patch. Far ripples compress with depth.
+  float nearY=max(heights.x,heights.y);
+  float width=max(.001,nearY-edge);
+  float q=clamp((y-edge)/width,0.,1.);
+  float z=(1.-q)/(1.+2.1*q);
+  float X=(uv.x-.5)*(1.+.68*z);
+  // Sample the simulated surface that also drives the caustic bake.
+  float2 coords=float2(clamp(.5+.835*(uv.x-.5)*(1.+.12*z),.004,.996),
+    clamp(.78*z+.093*sin(5.4*uv.x+.89*z+.837758*time)+.039*cos(7.4*uv.x-1.1*z-.418879*time),.013,.987));
+  float2 dim=float2(320.,40.);
+  float2 pa=(float2(mod(floor(phase),10.),floor(floor(phase)/10.))+coords)*dim;
+  float2 pb=(float2(mod(mod(floor(phase)+1.,300.),10.),floor(mod(floor(phase)+1.,300.)/10.))+coords)*dim;
+  float3 normal=(mix(float3(waves.eval(pa).rgb),float3(waves.eval(pb).rgb),k)*255.-128.)/145.;
+  float a1=9.8*X+9.2*z+.86*time+2.6*heights.z;
+  float a2=16.*X-13.7*z-1.31*time+.43*sin(a1);
+  float a3=34.*X+24.*z+1.95*time+.66*sin(a2);
+  float fine=smoothstep(.0,.38,q)*smoothstep(5.,26.,width*unit);
+  float tilt=.74*normal.x+.62*mix(L.y,R.y,z)+.16*X+.081*cos(a2)+.064*fine*cos(a3);
+  float pitch=.76*normal.y+2.4*(R.x-L.x)-.14*z+.035+.094*sin(a1)-.088*sin(a2)+.095*fine*sin(a3);
+  float facing=spot(pitch-.25*tilt,.17);
+  float glint=spot(tilt+.075,.081)*spot(pitch+.022,.11);
+  float sky=spot(pitch+.14,.31)*spot(tilt-.06,.38);
+  float mask=smoothstep(.0,.12,q)*(1.-smoothstep(.87,1.,q))*smoothstep(.005,.036,width);
+  float local=spot(slope.x+.065*sin(chop),.11);
+  film*=(.27+.52*local)*(1.-mask*.64);
+  film+=mask*amp*(ice*(.035+.17*sky+.24*facing)+white*(.89*glint+.16*facing*sky));
+  film+=amp*ice*spot(y-heights.x,.009+.011*local)*(.044+.19*local);
+  float ripple=spot(pitch+.38*tilt-.11,.045+.025*z);
+  float crestFlash=spot(tilt-.07,.064)*spot(pitch-.09,.083);
+  film+=amp*mask*(ice*(.23*ripple+.095*sky)+white*(.55*crestFlash+.14*ripple*sky));
+  heights.z=originalMid; heights.y=originalFar; heights.x=originalNear+spread;
  }
  edge*=1.-smoothstep(.12*amp,.245*amp+.01,y);
  float u=clamp((y-edge)/max(.001,h*fillLevel-edge),0.,1.);
  float full=smoothstep(.90,1.,fillLevel);
- float v=clamp((1.-uv.y)/max(.001,min(.91/h,fillLevel*.8)),0.,1.);
+ float v=clamp((1.-uv.y)/max(.001,min(1.09/h,fillLevel*.81)),0.,1.);
  float light=0.;
  // Oblique projection of the refracted field, with finer detail in the foreground.
- float ray=clamp(.50+(uv.x-.5)*.82+.27*(v-.28),.003,.997)*240.;
+ // Vary propagation angle with the slope of the same moving wave.
+ float X=uv.x;
+ float Y=1.-uv.y;
+ float warp=heights.z*.72+heights.y*.36;
+ float bend=heights.x-heights.z;
+ float z=v*(1.23-.23*v);
+ float ray=.49+(X-.5)*(.89-.20*z)+.119*(z-.33)+.36*warp;
+ float row=z*.84+.096*X+.025+.24*bend;
+ float fog=smoothstep(.08,.96,v);
+ float scatter=0.;
+ float envelope=1.-.62*full;
  if(v<1.){
-  light=max(0.,density(a,b,k,ray,(1.-clamp(v*1.18+.125*uv.x,0.,1.))*144.-.5))*(1.-smoothstep(.86,1.,v));
+   float sx=clamp(ray,.004,.996)*240.;
+   float sy=(1.-row)*143.;
+   float core=max(0.,density(a,b,k,sx,sy));
+   float blur=.95+2.8*fog;
+   float l=max(0.,density(a,b,k,sx-blur,sy+.64*blur));
+   float r=max(0.,density(a,b,k,sx+blur,sy-.64*blur));
+   float nearField=.5*core+.25*(l+r);
+   float farField=max(0.,density(a,b,k,(.13+.68*X+.09*z-.27*warp)*240.,
+                             143.*(.93-.71*z+.059*(X-.5)+.17*bend)));
+   float attenuation=1.-smoothstep(.59,1.,v);
+   float concentration=smoothstep(.012,.24,nearField+.48*farField);
+   light=attenuation*(mix(core,nearField,.16+.70*fog)*(.34+.37*concentration)
+                 +farField*(.17+.15*concentration));
+   light+=.082*attenuation*(1.-fog)*max(0.,core-nearField);
+   scatter=attenuation*(nearField+.61*farField);
  }
- float drift=clamp(.12+.72*uv.x+.13*v,.003,.997)*240.;
- float farLight=max(0.,density(a,b,k,drift,143.-clamp(v*.78+.15*(.5-uv.x)+.06,0.,1.)*143.));
- light=light*(.39+.17*spot(v-.21,.18))+.21*farLight*(1.-smoothstep(.63,1.,v));
  float dark=.110+.028*spot(y-edge,.11)+.016*spot(uv.x-.5,.53);
  float base=dark+.48*u*u*u+.072*u;
  base=mix(base,.083+.855*smoothstep(-.12,1.15,u),full);
  float3 water=dye*float3(1.,1.,1.+dye.g*(.57*u-.20))*base;
  float clarity=1.-.29*spot(uv.x-(.5+.17*rear),.33)*spot(uv.y-.5,.17);
- // A folded light sheet following the moving surface. The narrow core
- // and its dispersed halo share the same local compression.
- float phaseRad=phase*.020943951;
- float X=uv.x;
- float Y=1.-uv.y;
- float warp=heights.z*.72+heights.y*.36;
- float field=Y+.13*X+.068*sin(4.6*X+3.1*Y+phaseRad)+.038*cos(6.4*Y-2.*phaseRad)+warp*.48;
- float crossField=Y-.31*X+.075*cos(X*4.2+Y*5.1-phaseRad)+warp*.27;
- float foldA=field-.255-.059*sin(phaseRad);
- float foldB=crossField+.012+.055*cos(2.*phaseRad);
- float focus=spot(foldA-foldB,.115);
- float narrow=spot(foldA,.003+.004*focus)+.8*spot(foldB,.0025);
- float halo=spot(foldA,.042)+.84*spot(foldB,.054);
- float envelope=(1.-.62*full)*smoothstep(.0,.14,fillLevel)*smoothstep(0.,.11,y-edge);
- float rimLight=spot(abs(X-.5)-.51,.053)*(.47+.38*sin(10.*Y+phaseRad*2.+warp*9.));
- water+=envelope*(mint*(halo*(.082+.145*focus)+rimLight*.41+narrow*.073)
-             +white*(narrow*(.022+.32*focus)+.09*focus*halo));
- water+=mint*(.058*spot(y-edge-.14-warp,.057)+.043*spot(y-edge-.23+warp,.08))*amp;
+ // Soft volume scattering and small regions of concentrated transmitted light.
+ float depthMask=smoothstep(.02,.48,u);
+ float pool=scatter/(.18+scatter);
+ float shaft=spot(warp+.38*bend,.034);
+ float haze=spot(u-.80,.22)*(.46+.54*shaft)*pool;
+ water+=mint*(.105*haze+.026*depthMask*shaft)*envelope;
+ float causticMask=depthMask*envelope*clarity;
+ float softEdge=spot(abs(X-.5)-.54,.092);
+ water+=mint*(.031*softEdge+.046*spot(y-edge,.064)*amp);
  water*=clarity;
- water+=mint*(.15*light+.045*spot(y-edge,.06)*amp);
- water+=white*(.065*u*u*u*u);
- water+=(mint*light+white*max(0.,light-.123)*2.05)*(1.-.62*full)*clarity;
- return half4(half3(clamp(water+film,0.,1.)*smoothstep(-.75,.75,(y-edge)*unit)),1.);
+ water+=causticMask*(mint*(.19*pool+.88*light)+white*(1.14*light*smoothstep(.10,.38,light)));
+ water+=white*(.054*u*u*u*u);
+ float3 tint=float3(1.,1.,1.-.255*smoothstep(.7,1.,dye.g));
+ return half4(half3(clamp(water*tint+film*mix(tint,float3(1.),.64),0.,1.)*mix(smoothstep(-.75,.75,(y-edge)*unit),1.,smoothstep(.999,1.,fillLevel))),1.);
 }

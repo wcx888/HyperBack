@@ -2,13 +2,23 @@
     <uses-sdk tools:overrideLibrary="top.yukonga.miuix.kmp.blur" />
     <permission android:name="dev.hyperback.gestures.permission.CONTROL_DEVELOPER_SWITCH" android:protectionLevel="signature"/>
     <uses-permission android:name="dev.hyperback.gestures.permission.CONTROL_DEVELOPER_SWITCH"/>
-    <queries><package android:name="com.tencent.mm"/><package android:name="com.eg.android.AlipayGphone"/><package android:name="io.local.hyperback"/><package android:name="dev.hyperback.handy"/><package android:name="dev.hyperback.pill"/><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent><intent><action android:name="android.settings.APPLICATION_DEVELOPMENT_SETTINGS"/></intent></queries>
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+    <permission android:name="dev.hyperback.gestures.pad.permission.CHECK_REAR_HOOK" android:protectionLevel="signature"/>
+    <uses-permission android:name="dev.hyperback.gestures.pad.permission.CHECK_REAR_HOOK"/>
+    <queries><package android:name="com.xiaomi.subscreencenter"/><package android:name="com.tencent.mm"/><package android:name="com.eg.android.AlipayGphone"/><package android:name="io.local.hyperback"/><package android:name="dev.hyperback.handy"/><package android:name="dev.hyperback.pill"/><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent><intent><action android:name="android.settings.APPLICATION_DEVELOPMENT_SETTINGS"/></intent></queries>
     <application android:name=".HyperBackApp" android:icon="@drawable/hb_icon" android:roundIcon="@drawable/hb_icon" android:description="@string/module_description" android:label="HyperBack" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false">
+        <activity android:name="com.backpad.pad.MainActivity" android:exported="false"/>
+        <activity android:name="com.backpad.pad.CalibActivity" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:exported="false"/>
+        <service android:name="com.backpad.pad.OverlayPicker" android:exported="false"/>
         <service android:name=".DeveloperTile" android:label="@string/super_developer_tile" android:icon="@drawable/dev_tile" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" android:exported="true">
             <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true"/>
             <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
         </service>
         <service android:name=".ScreenHoldTile" android:label="装睡模式" android:icon="@drawable/screen_hold" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" android:exported="true">
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true"/>
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+        </service>
+        <service android:name="com.backpad.pad.MappingTile" android:label="背屏映射" android:icon="@drawable/backpad_tile" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" android:exported="true">
             <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true"/>
             <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
         </service>

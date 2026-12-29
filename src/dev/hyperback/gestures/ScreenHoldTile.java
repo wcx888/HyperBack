@@ -38,7 +38,7 @@ public final class ScreenHoldTile extends TileService {
                 Tile tile = getQsTile();
                 if (tile != null) {
                     boolean on = state == ScreenHold.ON;
-                    String description = on ? "电源键熄屏 · 应用继续运行" : state == ScreenHold.OFF ? "电源键行为由系统控制" : "暂不可用";
+                    String description = on ? "电源键熄屏 · 应用继续运行" : state == ScreenHold.OFF ? "电源键行为由系统控制" : android.os.Build.VERSION.SDK_INT < 34 ? "需要 Android 14+" : "系统框架未响应";
                     tile.setState(on ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
                     tile.setIcon(android.graphics.drawable.Icon.createWithResource(context,
                             on ? R.drawable.screen_hold_enabled : R.drawable.screen_hold));
@@ -52,3 +52,4 @@ public final class ScreenHoldTile extends TileService {
         }, main, ScreenHold.UNAVAILABLE, null, null);
     }
 }
+

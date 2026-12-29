@@ -172,6 +172,12 @@ public final class Config extends ContentProvider {
         boolean safe = prefs.getBoolean("safe_mode",false);
         result.putBoolean("mback_haptic",!safe && prefs.getBoolean("tap",true) && prefs.getBoolean("mback_haptic",false));
         result.putBoolean("tap",!safe && prefs.getBoolean("tap",true));
+        if(!safe){
+            ProtectionModule.export(prefs,result);
+            result.putString(ProtectionModule.TASK,prefs.getString(ProtectionModule.TASK,""));
+            result.putString(ProtectionModule.LIVE,prefs.getString(ProtectionModule.LIVE,""));
+        }
+        result.putBoolean(CastScreenKeep.ENABLED,!safe && prefs.getBoolean(CastScreenKeep.ENABLED,false));
         result.putBoolean(CrossAppFreeform.ENABLED,
                 !prefs.getBoolean("safe_mode",false) && prefs.getBoolean(CrossAppFreeform.ENABLED,false));
         result.putBoolean(CenteredFreeformOptions.ENABLED,!safe && prefs.getBoolean(CenteredFreeformOptions.ENABLED,true));
